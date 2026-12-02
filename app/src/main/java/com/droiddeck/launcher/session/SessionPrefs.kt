@@ -493,6 +493,17 @@ object SessionPrefs {
         prefs(context).edit().putString("drawerPageHidden", keys.joinToString(",")).apply()
     }
 
+    fun drawerSections(context: Context): Map<String, Boolean> =
+        idList(prefs(context).getString("drawerSections", null)).mapNotNull { entry ->
+            val at = entry.lastIndexOf('=').takeIf { it > 0 } ?: return@mapNotNull null
+            entry.substring(0, at) to (entry.substring(at + 1) == "1")
+        }.toMap()
+
+    fun setDrawerSections(context: Context, sections: Map<String, Boolean>) {
+        prefs(context).edit().putString("drawerSections", sections.entries.filter { ',' !in it.key }
+            .joinToString(",") { "${it.key}=${if (it.value) 1 else 0}" }).apply()
+    }
+
     fun setNavTabHidden(context: Context, keys: Set<String>) {
         prefs(context).edit().putString("navTabHidden", keys.joinToString(",")).apply()
     }
@@ -960,12 +971,6 @@ object SessionPrefs {
 
     fun micAsked(context: Context): Boolean = prefs(context).getBoolean("micAsked", false)
 
-    fun allFilesAsked(context: Context): Boolean = prefs(context).getBoolean("allFilesAsked", false)
-
-    fun setAllFilesAsked(context: Context) {
-        prefs(context).edit().putBoolean("allFilesAsked", true).apply()
-    }
-
     fun bluetoothAsked(context: Context): Boolean = prefs(context).getBoolean("bluetoothAsked", false)
 
     fun setBluetoothAsked(context: Context) {
@@ -1089,6 +1094,14 @@ object SessionPrefs {
     }
 
     fun gameThreadHints(context: Context): Boolean = prefs(context).getBoolean("gameThreadHints", true)
+
+    /** Whether the phone's shared storage (/sdcard) is mounted into the Linux container. */
+    @JvmStatic
+    fun mountSharedStorage(context: Context): Boolean = prefs(context).getBoolean("mountSharedStorage", true)
+
+    fun setMountSharedStorage(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("mountSharedStorage", on).apply()
+    }
 
     fun prootNoSeccomp(context: Context): Boolean = prefs(context).getBoolean("prootNoSeccomp", false)
 
@@ -1225,6 +1238,11 @@ object SessionPrefs {
 
     fun setVenus(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("venus", on).apply()
+    }
+
+    /** Venus off with no choice stored, so that Auto turning it off does not read as the user's own choice. */
+    fun clearVenus(context: Context) {
+        prefs(context).edit().remove("venus").apply()
     }
 
     fun setVkBridge(context: Context, on: Boolean) {
@@ -1735,6 +1753,7 @@ object SessionPrefs {
                 signal = p.getInt("customThemeSignal", defaults.signal),
                 good = p.getInt("customThemeGood", defaults.good),
                 error = p.getInt("customThemeError", defaults.error),
+                warning = p.getInt("customThemeWarning", defaults.warning),
             )
         }
 
@@ -1755,6 +1774,7 @@ object SessionPrefs {
             .putInt("customThemeSignal", colors.signal)
             .putInt("customThemeGood", colors.good)
             .putInt("customThemeError", colors.error)
+            .putInt("customThemeWarning", colors.warning)
             .apply()
     }
 
@@ -1798,15 +1818,14 @@ object SessionPrefs {
 
     const val PIP_FPS = 30
 
-    fun compositorFpsLimit(mirrorRefreshLimit: Int, sessionLimit: Int = 0, pip: Boolean = false): Int {
-        val limit = when {
-            mirrorRefreshLimit <= 0 && sessionLimit <= 0 -> FPS_UNPACED
-            mirrorRefreshLimit <= 0 -> sessionLimit
-            sessionLimit <= 0 -> mirrorRefreshLimit
-            else -> minOf(mirrorRefreshLimit, sessionLimit)
-        }
+    fun compositorFpsLimit(mirrorRefreshLimit: Int, sessionLimit: Int = 0, pip: Boolean = false, hostCap: Int = 0): Int {
+        val limit = listOf(mirrorRefreshLimit, sessionLimit, hostCap).filter { it > 0 }.minOrNull() ?: FPS_UNPACED
         return if (pip && mirrorRefreshLimit <= 0 && (limit <= 0 || limit > PIP_FPS)) PIP_FPS else limit
     }
+
+    /** The per-app rate Android holds this window to (Game Mode's FPS override), or 0 when the panel's rate applies. */
+    fun hostFrameCap(overrideHz: Float, panelHz: Float): Int =
+        if (overrideHz > 1f && panelHz - overrideHz > 1f) Math.round(overrideHz) else 0
 
     val upscalerChoices = listOf(
         2 to "Nearest", 0 to "Linear", 4 to "AMD FSR 1", 3 to "Snapdragon GSR",
