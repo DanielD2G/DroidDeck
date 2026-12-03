@@ -10,7 +10,7 @@ next to the officially signed com.droiddeck.launcher.
 
   --package PKG   package name to install as (default: DROIDDECK_VARIANT_PACKAGE)
   --variant NAME  variant from tools/release/variants.txt (default when no package is set: antutu)
-  --preload       rebuild assets/linuxfs/libblsession.so in the Docker cross image first
+  --preload       rebuild assets/linuxfs/libddsession.so in the Docker cross image first
   --no-build      reuse app/build/outputs/apk/release/app-release.apk
   --no-install    stop after signing
   --out PATH      signed APK path (default: $TMPDIR/droiddeck-<package>.apk)
@@ -98,13 +98,13 @@ apk=${repo_root}/app/build/outputs/apk/release/app-release.apk
 
 if [[ ${preload} -eq 1 ]]; then
     . "${repo_root}/tools/docker_platform.sh"
-    echo "==> Rebuilding libblsession.so in ${DROIDDECK_BUILD_IMAGE}"
+    echo "==> Rebuilding libddsession.so in ${DROIDDECK_BUILD_IMAGE}"
     docker run --rm --platform "${DROIDDECK_DOCKER_PLATFORM}" --user "$(id -u):$(id -g)" \
         -v "${repo_root}:/src" -w /src "${DROIDDECK_BUILD_IMAGE}" sh -c '
             set -e
             aarch64-linux-gnu-gcc -shared -fPIC -O2 -Wall -pthread \
-                -o app/src/main/assets/linuxfs/libblsession.so tools/linuxfs/preload/*.c -ldl
-            aarch64-linux-gnu-strip --strip-unneeded app/src/main/assets/linuxfs/libblsession.so
+                -o app/src/main/assets/linuxfs/libddsession.so tools/linuxfs/preload/*.c -ldl
+            aarch64-linux-gnu-strip --strip-unneeded app/src/main/assets/linuxfs/libddsession.so
             READELF=aarch64-linux-gnu-readelf bash tools/linuxfs/check-preloads.sh app/src/main/assets/linuxfs'
 fi
 
@@ -135,7 +135,7 @@ python3 tools/release/axml_rename.py "${apk}" "${work}/renamed.apk" \
     "${P}=${pkg}" "${P}.androidx-startup=${pkg}.androidx-startup" "${P}.logs=${pkg}.logs" \
     "${P}.pairingguide=${pkg}.pairingguide" "${P}.pin=${pkg}.pin" \
     "${P}.documents=${pkg}.documents" "${P}.home=${pkg}.home" "${P}.agent=${pkg}.agent" \
-    "${P}.vr_recovery=${pkg}.vr_recovery" "${P}.dualscreen=${pkg}.dualscreen" "${P}.typing=${pkg}.typing" \
+    "${P}.vr_recovery=${pkg}.vr_recovery" "${P}.devicecode=${pkg}.devicecode" "${P}.dualscreen=${pkg}.dualscreen" "${P}.typing=${pkg}.typing" \
     "${P}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION=${pkg}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
 got=$("${build_tools}/aapt" dump badging "${work}/renamed.apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
 [[ "${got}" = "${pkg}" ]] || die "the renamed apk says package '${got}', not '${pkg}'"
