@@ -4,26 +4,58 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SessionDrawerPageTest {
-    @Test fun singleScreenNavigationStartsWithControllerAndSkipsSecondScreen() {
-        val pages = sessionDrawerPages(false)
-        assertEquals(SessionDrawerPage.CONTROLLER, pages.first())
-        assertFalse(SessionDrawerPage.SECOND_SCREEN in pages)
-        assertEquals(SessionDrawerPage.DISPLAY, pages.step(SessionDrawerPage.CONTROLLER, 1))
-        assertEquals(SessionDrawerPage.SESSION, pages.step(SessionDrawerPage.CONTROLLER, -1))
-        assertEquals(SessionDrawerPage.CONTROLLER, pages.step(SessionDrawerPage.SESSION, 1))
+    @Test fun navigationRunsControllerPerformanceDisplayEffectsGameVrSession() {
+        val pages = sessionDrawerPages(hasAgent = false)
+        assertEquals(
+            listOf(SessionDrawerPage.CONTROLLER, SessionDrawerPage.HUD, SessionDrawerPage.DISPLAY, SessionDrawerPage.EFFECTS,
+                SessionDrawerPage.GAMES, SessionDrawerPage.VR, SessionDrawerPage.SESSION, SessionDrawerPage.MORE),
+            pages.strip(),
+        )
+        assertEquals(SessionDrawerPage.MORE, pages.step(SessionDrawerPage.CONTROLLER, -1))
     }
 
-    @Test fun connectedSecondaryDisplayAddsItsPageAfterControllerAndPreservesOtherPages() {
-        val connected = sessionDrawerPages(true)
-        assertEquals(SessionDrawerPage.SECOND_SCREEN, connected.step(SessionDrawerPage.CONTROLLER, 1))
-        assertEquals(SessionDrawerPage.DISPLAY, connected.step(SessionDrawerPage.SECOND_SCREEN, 1))
-        assertEquals(sessionDrawerPages(false), connected.filter { it != SessionDrawerPage.SECOND_SCREEN })
-        for (pages in listOf(connected, sessionDrawerPages(false))) {
-            assertEquals(SessionDrawerPage.HUD, pages.step(SessionDrawerPage.DISPLAY, 1))
-            assertEquals(SessionDrawerPage.EFFECTS, pages.step(SessionDrawerPage.HUD, 1))
-            assertEquals(SessionDrawerPage.VR, pages.step(SessionDrawerPage.EFFECTS, 1))
-            assertEquals(SessionDrawerPage.GAMES, pages.step(SessionDrawerPage.VR, 1))
-            assertEquals(SessionDrawerPage.SESSION, pages.step(SessionDrawerPage.GAMES, 1))
-        }
+    @Test fun achievementsAndTheAgentStartInsideMore() {
+        val pages = sessionDrawerPages(hasAchievements = true, hasAgent = true)
+        assertEquals(listOf(SessionDrawerPage.ACHIEVEMENTS, SessionDrawerPage.AGENT), pages.inMore())
+        assertEquals(SessionDrawerPage.MORE, pages.tabFor(SessionDrawerPage.ACHIEVEMENTS))
+        assertEquals(SessionDrawerPage.GAMES, pages.tabFor(SessionDrawerPage.GAMES))
+        val strip = pages.strip()
+        assertEquals(SessionDrawerPage.CONTROLLER, strip.step(pages.tabFor(SessionDrawerPage.AGENT), 1))
+    }
+
+    @Test fun achievementsAreOfferedOnlyForAGameThatHasThem() {
+        assertFalse(SessionDrawerPage.ACHIEVEMENTS in sessionDrawerPages(hasAchievements = false, hasAgent = false))
+        assertFalse(SessionDrawerPage.AGENT in sessionDrawerPages(hasAgent = false))
+        assertTrue(sessionDrawerPages(hasAgent = false).inMore().isEmpty())
+    }
+
+    @Test fun anOlderSavedOrderKeepsItsPagesAndGetsAMoreTabAfterSession() {
+        val saved = listOf("CONTROLLER", "GLASSES", "DISPLAY", "HUD", "EFFECTS", "VR", "GAMES", "AGENT", "SESSION")
+        val out = DrawerPages.arrange(saved)
+        assertEquals(SessionDrawerPage.entries.toSet(), out.toSet())
+        assertEquals(SessionDrawerPage.MORE, out[out.indexOf(SessionDrawerPage.SESSION) + 1])
+        assertEquals(listOf(SessionDrawerPage.ACHIEVEMENTS), out.inMore())
+        assertTrue(SessionDrawerPage.AGENT in out.strip())
+    }
+
+    @Test fun sessionCanBeKeptInsideMore() {
+        val saved = listOf("CONTROLLER", "DISPLAY", "HUD", "EFFECTS", "GAMES", "AGENT", "MORE", "SESSION", "VR")
+        val out = DrawerPages.arrange(saved)
+        assertEquals(listOf(SessionDrawerPage.ACHIEVEMENTS, SessionDrawerPage.SESSION, SessionDrawerPage.VR), out.inMore())
+        assertFalse(SessionDrawerPage.SESSION in out.strip())
+    }
+
+    @Test fun moreAndSessionCannotBeHidden() {
+        assertFalse(DrawerPages.hideable(SessionDrawerPage.MORE))
+        assertFalse(DrawerPages.hideable(SessionDrawerPage.SESSION))
+        assertTrue(DrawerPages.hideable(SessionDrawerPage.HUD))
+    }
+
+    @Test fun arrangeKeepsSavedOrderAndSlotsNewPagesAfterTheirNeighbour() {
+        val saved = listOf("SESSION", "HUD", "CONTROLLER")
+        val out = DrawerPages.arrange(saved)
+        assertEquals(SessionDrawerPage.entries.toSet(), out.toSet())
+        assertEquals(listOf(SessionDrawerPage.SESSION, SessionDrawerPage.HUD), out.filter { it in setOf(SessionDrawerPage.SESSION, SessionDrawerPage.HUD) })
+        assertTrue(out.indexOf(SessionDrawerPage.HUD) < out.indexOf(SessionDrawerPage.CONTROLLER))
     }
 }
