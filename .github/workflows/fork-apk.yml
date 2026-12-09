@@ -1,0 +1,99 @@
+name: Fork APK
+run-name: fork apk for ${{ github.ref_name }} at ${{ github.sha }}
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - '.gitignore'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+  workflow_dispatch:
+
+concurrency:
+  group: fork-apk
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    name: Build, sign and publish
+    if: github.repository == 'DanielD2G/DroidDeck'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      PACKAGE: com.danielg.droiddeck
+      # Pinned release assets (Gamescope, esync, sync bundles) are published by upstream, not by the fork.
+      DROIDDECK_GITHUB_REPOSITORY: Droid-Deck/DroidDeck
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/local/share/chromium /usr/local/lib/node_modules
+          docker image prune -af >/dev/null
+          df -h /
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends zstd rpm2cpio cpio gawk \
+            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 gcc-mingw-w64-i686 g++-mingw-w64-i686
+      - name: Resolve the pinned Android NDK
+        run: bash tools/ci/resolve-ndk.sh
+
+      - name: Restore build steps
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/droiddeck-build
+          key: fork-build-${{ github.sha }}
+          restore-keys: fork-build-
+
+      - name: Build the release APK
+        run: bash tools/build_local.sh
+
+      - name: Rename and sign
+        env:
+          SIGNING_KEYSTORE_B64: ${{ secrets.FORK_SIGNING_KEYSTORE_B64 }}
+          DROIDDECK_SIGNING_PASSWORD: ${{ secrets.FORK_SIGNING_PASSWORD }}
+          DROIDDECK_SIGNING_ALIAS: droiddeck
+        run: |
+          set -euo pipefail
+          export DROIDDECK_SIGNING_KEYSTORE="$RUNNER_TEMP/release.p12"
+          printf '%s' "$SIGNING_KEYSTORE_B64" | base64 -d > "$DROIDDECK_SIGNING_KEYSTORE"
+          bash tools/install_variant.sh --package "$PACKAGE" --no-build --no-install --out "$RUNNER_TEMP/signed.apk"
+          rm -f "$DROIDDECK_SIGNING_KEYSTORE"
+
+      - name: Publish the release
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          aapt=$(find "$ANDROID_HOME/build-tools" -mindepth 2 -maxdepth 2 -name aapt | sort -V | tail -1)
+          version=$("$aapt" dump badging "$RUNNER_TEMP/signed.apk" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          short=${GITHUB_SHA::9}
+          tag="fork-v${version}-${short}"
+          apk="$RUNNER_TEMP/droiddeck-${version}-${short}.apk"
+          mv "$RUNNER_TEMP/signed.apk" "$apk"
+          gh release create "$tag" "$apk" --target "$GITHUB_SHA" --latest \
+            --title "DroidDeck ${version} (fork ${short})" \
+            --notes "Package \`${PACKAGE}\`, signed with the fork key. Built from ${GITHUB_SHA}."
