@@ -57,7 +57,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends zstd rpm2cpio cpio gawk \
-            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 gcc-mingw-w64-i686 g++-mingw-w64-i686
+            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 gcc-mingw-w64-i686 g++-mingw-w64-i686 \
+            clang lld llvm
       - name: Resolve the pinned Android NDK
         run: bash tools/ci/resolve-ndk.sh
 
