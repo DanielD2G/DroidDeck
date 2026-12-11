@@ -68,6 +68,9 @@ jobs:
           key: fork-build-${{ github.sha }}
           restore-keys: fork-build-
 
+      - name: Register the arm64 binfmt handler
+        run: docker run --privileged --rm tonistiigi/binfmt --install arm64
+
       - name: Build the release APK
         run: bash tools/build_local.sh
 
