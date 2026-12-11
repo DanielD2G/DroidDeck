@@ -169,7 +169,6 @@ def exports_hash(path):
 
 
 def semaphore_requests(path):
-    """create_semaphore and close_handle request numbers, read from the wineserver's request name table."""
     try:
         with open(path, "rb") as source:
             data = source.read()
@@ -214,6 +213,7 @@ def semaphore_requests(path):
     except (OSError, struct.error, ValueError):
         pass
     return None
+
 
 
 def stat_key(info):
@@ -861,10 +861,10 @@ def keep_live(root, command, env, tool):
             pack = {"id": kept_pack}
         if pack is None or pack["id"] != kept_pack:
             return None
-    asked = {name: env[name] for name in USER_KEYS if name in env and not re.fullmatch(r"\s*[+-]?\d+,\s*[+-]?\d+", env[name])}
     kept = {("DD_" + name[3:] if name.startswith("BL_") else name): value
             for name, value in row["env"].items() if name.startswith("BL_")}
     kept.update((name, value) for name, value in row["env"].items() if not name.startswith("BL_"))
+    asked = {name: env[name] for name in USER_KEYS if name in env and not re.fullmatch(r"\s*[+-]?\d+,\s*[+-]?\d+", env[name])}
     command, env = list(command), dict(env)
     command[0] = kept_command
     for name in LIVE_KEYS:
