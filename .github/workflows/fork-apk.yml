@@ -63,10 +63,12 @@ jobs:
         run: bash tools/ci/resolve-ndk.sh
 
       - name: Restore build steps
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/droiddeck-build
-          key: fork-build-${{ github.sha }}
+          path: |
+            ~/.cache/droiddeck-build
+            ~/.cache/droiddeck-pack-inputs
+          key: fork-build-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fork-build-
 
       - name: Register the arm64 binfmt handler
@@ -74,6 +76,16 @@ jobs:
 
       - name: Build the release APK
         run: bash tools/build_local.sh
+
+      # Saved after a failed build too, so a retry keeps the steps and downloads that finished.
+      - name: Save build steps
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/droiddeck-build
+            ~/.cache/droiddeck-pack-inputs
+          key: fork-build-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Rename and sign
         env:
