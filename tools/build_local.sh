@@ -552,6 +552,12 @@ if [[ "${DROIDDECK_SKIP_RUST:-0}" != 1 ]]; then
     fi
 fi
 python3 tools/powervr/fetch.py
+bash tools/upscale/bridges/build.sh "${linuxfs_dir}/usr/local/lib/droiddeck-upscale/bridges"
+if command -v llvm-dlltool >/dev/null 2>&1 || compgen -G '/usr/lib/llvm-*/bin/llvm-dlltool' >/dev/null; then
+    bash tools/dirt-ws2/build.sh "${linuxfs_dir}/usr/local/lib/droiddeck-dirt"
+else
+    echo "dirt-ws2: llvm-dlltool not found; the APK leaves out the DiRT ws2_32 pack" >&2
+fi
 bash tools/packs/build.sh app/build/packs
 mkdir -p "${cache_dir}/ime"
 python3 "${repo_root}/tools/ime/prepare.py" --packages "${cache_dir}/ime" --download --output "${linuxfs_dir}"
