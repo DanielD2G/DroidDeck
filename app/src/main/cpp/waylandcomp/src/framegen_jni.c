@@ -1,5 +1,11 @@
 #include <jni.h>
 #include "framegen_bridge.h"
+#include "snapdragon_fg.h"
+
+JNIEXPORT jboolean JNICALL
+Java_com_droiddeck_launcher_wayland_WaylandCompositor_nativeSnapdragonSupported(JNIEnv *env, jclass clazz) {
+    return snapdragon_supported() ? JNI_TRUE : JNI_FALSE;
+}
 
 JNIEXPORT void JNICALL
 Java_com_droiddeck_launcher_wayland_WaylandCompositor_nativeSetFrameGenEngine(JNIEnv *env, jclass clazz, jint kind) {

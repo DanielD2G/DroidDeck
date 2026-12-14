@@ -13,7 +13,7 @@
         <item>आपका कंट्रोलर Steam को Steam Deck कंट्रोलर के रूप में दिखता है। सत्र सेटिंग में इसे Steam Controller, DualShock 4, DualSense या Xbox 360 पैड पर बदलें; यह अगले सत्र से लागू होता है।</item>
         <item>Steam का Quick Access मेनू खोलने के लिए अपने कंट्रोलर पर बैक दबाकर रखें। सत्र सेटिंग में Steam शॉर्टकट के लिए बैक दबाकर रखें चालू होना चाहिए।</item>
         <item>बैकग्राउंड व्यवहार तय करता है कि ऐप छोड़ने पर क्या होता है: नेटिव Steam को स्लीप के लिए तैयार करता है, ऑटो उसे रोक देता है, मैनुअल फिर से शुरू करें का इंतज़ार करता है, कभी नहीं उसे चलता रखता है।</item>
-        <item>Steam गेम Quick Access में Steam की फ़्रेम सीमा का उपयोग करते हैं। अगर कोई ऐसा रिफ्रेश रेट हो जिससे सीमा बराबर बँट जाए, तो डिस्प्ले उसी पर चला जाता है।</item>
+        <item>DroidDeck → परफ़ॉर्मेंस → फ़्रेम सीमा</item>
         <item>सत्र मेनू में लो लेटेंसी मोड कंट्रोलर इनपुट को 250 Hz की जगह 1000 Hz पर भेजता है, जिसके लिए थोड़ा ज़्यादा CPU और बैटरी लगती है।</item>
         <item>हर गेम की अपनी प्रोफ़ाइल होती है, जिसमें Proton, FEX, कॉम्पोनेंट और एनवायरनमेंट सेटिंग शामिल हैं।</item>
         <item>सत्र मेनू में वॉइस चैट के लिए माइक्रोफ़ोन टॉगल और ज़रूरत पर सत्र को फ़्रीज़ करने के लिए अभी सस्पेंड करें बटन है।</item>
@@ -676,7 +676,7 @@
     <string name="driver_delete_in_use">इसकी फ़ाइलें हटा दी जाती हैं। यह उपयोग में है, इसलिए डिफ़ॉल्ट इसकी जगह ले लेता है।</string>
     <string name="drawer_page_display">डिस्प्ले</string>
     <string name="drawer_frame_limit">फ़्रेम सीमा</string>
-    <string name="drawer_frame_limit_note">इस गेम को सीमित करता है। अगर डिस्प्ले में ऐसा रिफ़्रेश रेट है जिसे सीमा बराबर भाग देती है, तो वह उस पर चला जाता है; दूसरी सीमाएं असमान लग सकती हैं। Steam गेम, Quick Access मेनू में Steam की Frame Limit इस्तेमाल करते हैं।</string>
+    <string name="drawer_frame_limit_note">इस गेम को सीमित करता है। अगर डिस्प्ले में ऐसा रिफ़्रेश रेट है जिसे सीमा बराबर भाग देती है, तो वह उस पर चला जाता है; दूसरी सीमाएं असमान लग सकती हैं।</string>
     <string name="drawer_bfi">ब्लैक फ़्रेम इंसर्शन</string>
     <string name="drawer_bfi_note">ज़्यादा साफ़ मोशन: हर फ़्रेम के बाद एक काला रिफ़्रेश आता है। 100 Hz या ज़्यादा चाहिए; गेम आधे रिफ़्रेश रेट पर चलता है और गहरा दिखता है। फ़्रेम जनरेशन चालू होने पर बंद रहता है।</string>
     <string name="drawer_page_effects">इफ़ेक्ट</string>
@@ -802,13 +802,8 @@
     <string name="drawer_texture_sharpness_note">एक नेगेटिव mip बायस: ज़्यादा शार्प टेक्सचर, कुछ शिमर। ऑटो उस हद से मेल खाता है जितना सेशन को स्क्रीन के लिए बड़ा किया गया है।</string>
     <string name="drawer_touch_auto">ऑटो (%1$s)</string>
     <string name="drawer_keyboard">कीबोर्ड</string>
-    <string name="drawer_latency">लेटेंसी</string>
     <string name="drawer_low_latency">लो लेटेंसी मोड</string>
     <string name="drawer_low_latency_hint">CPU और बैटरी का इस्तेमाल बढ़ाता है</string>
-    <string name="drawer_low_latency_controller">कम लेटेंसी कंट्रोलर</string>
-    <string name="drawer_low_latency_controller_hint">कंट्रोलर 250 Hz के बजाय 1000 Hz पर रिपोर्ट करता है। थोड़ा ज़्यादा CPU।</string>
-    <string name="drawer_low_latency_touch">कम लेटेंसी टच</string>
-    <string name="drawer_low_latency_touch_hint">टच फ़्रेम बैचिंग छोड़ देते हैं, इसलिए Steam का टच कंट्रोल 1000 Hz पर चलता है। थोड़ा ज़्यादा CPU।</string>
     <string name="drawer_evdev_mouse">रॉ माउस चैनल</string>
     <string name="drawer_relative_mouse">सापेक्ष माउस</string>
     <string name="drawer_relative_mouse_auto">स्वचालित</string>

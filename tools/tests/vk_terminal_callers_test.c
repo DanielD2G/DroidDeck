@@ -67,7 +67,7 @@ int32_t ANativeWindow_getWidth(ANativeWindow *w) { return 64; }
 int32_t ANativeWindow_getHeight(ANativeWindow *w) { return 64; }
 void ANativeWindow_release(ANativeWindow *w) {}
 void sc_layer_window_gone(void) {}
-int sc_layer_present_pass(const struct vkp_draw *d, int n, int w, int h) { return 0; }
+int sc_layer_present_pass(const struct vkp_draw *d, int n, int w, int h, int predict) { return 0; }
 void sc_layer_hide(void) {}
 int sc_layer_base_black(int w, int h) { return 0; }
 void sc_layer_hide_base(void) {}

@@ -13,7 +13,7 @@
         <item>Контролерът ви се представя на Steam като контролер на Steam Deck. Сменете го със Steam Controller, DualShock 4, DualSense или Xbox 360 в настройките на сесията; прилага се от следващата сесия.</item>
         <item>Задръжте Назад на контролера, за да отворите менюто Quick Access на Steam. «Задържане на Назад за преки пътища в Steam» трябва да е включено в настройките на сесията.</item>
         <item>Поведение във фонов режим определя какво става, когато излезете от приложението: Системно подготвя Steam за заспиване, Автоматично го паузира, Ръчно чака Продължи, Никога го оставя да работи.</item>
-        <item>Игрите в Steam ползват Frame Limit на Steam в Quick Access. Екранът превключва към честота на опресняване, на която ограничението се дели точно, ако има такава.</item>
+        <item>DroidDeck → Производителност → Ограничение на кадрите</item>
         <item>Режим на ниска латентност в менюто на сесията изпраща входа от контролера с 1000 Hz вместо 250 Hz, срещу малко повече процесор и батерия.</item>
         <item>Всяка игра има собствен профил с Proton, FEX, компоненти и настройки на средата.</item>
         <item>Менюто на сесията има превключвател за микрофон за гласов чат и бутон Приспи сега, който замразява сесията при нужда.</item>
@@ -676,7 +676,7 @@
     <string name="driver_delete_in_use">Файловете му се премахват. В употреба е, затова стандартният драйвер поема.</string>
     <string name="drawer_page_display">Екран</string>
     <string name="drawer_frame_limit">Ограничение на кадрите</string>
-    <string name="drawer_frame_limit_note">Ограничава тази игра. Екранът преминава към честота на опресняване, която се дели точно на ограничението, ако има такава; другите ограничения може да изглеждат неравномерни. Игрите в Steam използват Frame Limit на Steam в менюто Quick Access.</string>
+    <string name="drawer_frame_limit_note">Ограничава тази игра. Екранът преминава към честота на опресняване, която се дели точно на ограничението, ако има такава; другите ограничения може да изглеждат неравномерни.</string>
     <string name="drawer_bfi">Вмъкване на черни кадри</string>
     <string name="drawer_bfi_note">По-ясно движение: след всеки кадър следва черно опресняване. Нужни са 100 Hz или повече; играта върви на половината честота и изглежда по-тъмна. Изключено при генериране на кадри.</string>
     <string name="drawer_page_effects">Ефекти</string>
@@ -802,13 +802,8 @@
     <string name="drawer_texture_sharpness_note">Отрицателно отместване на mip нивото: по-остри текстури, леко трептене. Автоматично съответства на степента, до която сесията е увеличена спрямо екрана.</string>
     <string name="drawer_touch_auto">Автоматично (%1$s)</string>
     <string name="drawer_keyboard">Клавиатура</string>
-    <string name="drawer_latency">Закъснение</string>
     <string name="drawer_low_latency">Режим на ниска латентност</string>
     <string name="drawer_low_latency_hint">Увеличава използването на CPU и батерията</string>
-    <string name="drawer_low_latency_controller">Контролер с ниско закъснение</string>
-    <string name="drawer_low_latency_controller_hint">Контролерът докладва при 1000 Hz вместо 250 Hz. Малко повече CPU.</string>
-    <string name="drawer_low_latency_touch">Докосване с ниско закъснение</string>
-    <string name="drawer_low_latency_touch_hint">Докосванията пропускат групирането на кадри; управлението с докосване в Steam работи при 1000 Hz. Малко повече CPU.</string>
     <string name="drawer_evdev_mouse">Суров канал за мишка</string>
     <string name="drawer_relative_mouse">Относителна мишка</string>
     <string name="drawer_relative_mouse_auto">Автоматично</string>

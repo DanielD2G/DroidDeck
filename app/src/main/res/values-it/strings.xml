@@ -13,7 +13,7 @@
         <item>Il tuo controller appare a Steam come un controller Steam Deck. Passa a un pad Steam Controller, DualShock 4, DualSense o Xbox 360 nelle impostazioni della sessione; si applica dalla sessione successiva.</item>
         <item>Tieni premuto Indietro sul controller per aprire il menu Accesso rapido di Steam. Tieni premuto Indietro per le scorciatoie Steam deve essere attivo nelle impostazioni della sessione.</item>
         <item>Comportamento in background decide cosa succede quando lasci l\'app: Nativo prepara Steam alla sospensione, Auto lo mette in pausa, Manuale attende Riprendi, Mai lo lascia in esecuzione.</item>
-        <item>I giochi Steam usano il Limite frame di Steam in Accesso rapido. Lo schermo passa a una frequenza di aggiornamento che il limite divide in modo esatto, se ce n\'è una.</item>
+        <item>DroidDeck → Prestazioni → Limite frame</item>
         <item>Modalità bassa latenza nel menu della sessione invia l\'input del controller a 1000 Hz invece di 250 Hz, con un po\' più di CPU e batteria.</item>
         <item>Ogni gioco ha il proprio profilo con Proton, FEX, componenti e impostazioni dell\'ambiente.</item>
         <item>Il menu della sessione ha un interruttore del microfono per la chat vocale e un pulsante Sospendi ora per bloccare la sessione quando vuoi.</item>
@@ -678,7 +678,7 @@
     <string name="driver_delete_in_use">I suoi file vengono rimossi. È in uso, quindi subentra quello predefinito.</string>
     <string name="drawer_page_display">Schermo</string>
     <string name="drawer_frame_limit">Limite frame</string>
-    <string name="drawer_frame_limit_note">Limita questo gioco. Lo schermo passa a una frequenza di aggiornamento divisibile per il limite, se disponibile; altri limiti possono risultare irregolari. I giochi Steam usano il Limite frame di Steam nel menu di accesso rapido.</string>
+    <string name="drawer_frame_limit_note">Limita questo gioco. Lo schermo passa a una frequenza di aggiornamento divisibile per il limite, se disponibile; altri limiti possono risultare irregolari.</string>
     <string name="drawer_bfi">Inserimento di fotogrammi neri</string>
     <string name="drawer_bfi_note">Movimento più nitido: ogni fotogramma è seguito da un refresh nero. Richiede almeno 100 Hz; il gioco gira a metà della frequenza e appare più scuro. Disattivato con la generazione di fotogrammi.</string>
     <string name="drawer_page_effects">Effetti</string>
@@ -804,13 +804,8 @@
     <string name="drawer_texture_sharpness_note">Un mip bias negativo: texture più nitide, un po\' di sfarfallio. Auto si adatta a quanto la sessione viene ingrandita sullo schermo.</string>
     <string name="drawer_touch_auto">Auto (%1$s)</string>
     <string name="drawer_keyboard">Tastiera</string>
-    <string name="drawer_latency">Latenza</string>
     <string name="drawer_low_latency">Modalità bassa latenza</string>
     <string name="drawer_low_latency_hint">Aumenta l\'uso di CPU e batteria</string>
-    <string name="drawer_low_latency_controller">Controller a bassa latenza</string>
-    <string name="drawer_low_latency_controller_hint">Il controller invia dati a 1000 Hz invece di 250 Hz. Un po\' più di CPU.</string>
-    <string name="drawer_low_latency_touch">Touch a bassa latenza</string>
-    <string name="drawer_low_latency_touch_hint">I tocchi saltano il raggruppamento dei frame; i controlli touch di Steam passano a 1000 Hz. Un po\' più di CPU.</string>
     <string name="drawer_evdev_mouse">Canale mouse grezzo</string>
     <string name="drawer_relative_mouse">Mouse relativo</string>
     <string name="drawer_relative_mouse_auto">Automatico</string>

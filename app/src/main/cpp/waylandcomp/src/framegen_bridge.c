@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "framegen_engine.h"
 #include "framegen_bridge.h"
+#include "snapdragon_fg.h"
 #include "effects_chain.h"
 #include "vk_loader.h"
 #include "vk_present.h"
@@ -21,6 +22,7 @@ uint64_t droiddeck_game_frames(void);
 
 static _Atomic int   g_kind = VKP_FG_ENGINE_LSFG;
 static _Atomic int   g_armed;
+static _Atomic int   g_snapdragon_route;
 static _Atomic int   g_mult = 2;
 static _Atomic int   g_target;
 static _Atomic int   g_model = 3;
@@ -164,7 +166,8 @@ void vkp_framegen_real_shown(int64_t planned_ns, int64_t shown_ns) { fge_pacer_s
 
 
 void vkp_framegen_set_engine(int kind) {
-    if (kind != VKP_FG_ENGINE_LSFG && kind != VKP_FG_ENGINE_DDFG && kind != VKP_FG_ENGINE_ZEROFG) kind = VKP_FG_ENGINE_LSFG;
+    if (kind != VKP_FG_ENGINE_LSFG && kind != VKP_FG_ENGINE_DDFG &&
+        kind != VKP_FG_ENGINE_ZEROFG && kind != VKP_FG_ENGINE_SNAPDRAGON) kind = VKP_FG_ENGINE_LSFG;
     atomic_store(&g_kind, kind);
     atomic_store(&g_failed_kind, -1);
     atomic_store(&g_cfg_dirty, 1);
@@ -260,18 +263,47 @@ static void mark_failed(int kind) {
     atomic_store(&g_failed_kind, kind);
 }
 
+int vkp_snapdragon_active(void) {
+    return atomic_load(&g_kind) == VKP_FG_ENGINE_SNAPDRAGON && vkp_framegen_active();
+}
+
+void vkp_snapdragon_route(int enabled) {
+    if (!enabled && atomic_exchange(&g_snapdragon_route, 0)) {
+        snapdragon_stop();
+        g_planned = 0;
+    } else if (enabled) {
+        atomic_store(&g_snapdragon_route, 1);
+    }
+}
+
+void vkp_snapdragon_shown(int generated) {
+    if (generated < 0) {
+        mark_failed(VKP_FG_ENGINE_SNAPDRAGON);
+        FGLOG("Snapdragon optical flow failed, showing real frames only");
+        vkp_snapdragon_route(0);
+    }
+    g_planned = generated > 0;
+    vkp_framegen_queue_shown(g_planned);
+}
+
 int vkp_framegen_problem(void) {
     if (!atomic_load(&g_dev_ready)) return -1;
     int kind = atomic_load(&g_kind);
-    int caps_ok = kind == VKP_FG_ENGINE_ZEROFG ? atomic_load(&g_caps_zero_ok) :
+    int caps_ok = kind == VKP_FG_ENGINE_SNAPDRAGON ? 1 :
+                  kind == VKP_FG_ENGINE_ZEROFG ? atomic_load(&g_caps_zero_ok) :
                   kind == VKP_FG_ENGINE_DDFG ? atomic_load(&g_caps_ddfg_ok) :
                   atomic_load(&g_caps_lsfg_ok);
     if (!caps_ok) return 1;
     if (start_failed_for(kind)) return 2;
+    if (kind == VKP_FG_ENGINE_SNAPDRAGON) return atomic_load(&g_snapdragon_route) ? 0 : 3;
     if (g_engine_ok && g_engine_kind == kind && fge_unavailable()) return 2;
     return 0;
 }
-const char *vkp_framegen_caps_reason(void) { return fge_caps_reason(atomic_load(&g_kind)); }
+const char *vkp_framegen_caps_reason(void) {
+    int kind = atomic_load(&g_kind);
+    if (kind == VKP_FG_ENGINE_SNAPDRAGON) return "Snapdragon requires Adreno optical flow and an SDR display layer";
+    return fge_caps_reason(kind);
+}
 
 void vkp_framegen_stats(float out[6]) {
     float accepted = 0.0f, src = 0.0f, thermal = -1.0f;
@@ -326,6 +358,7 @@ static int framegen_count_loss(void) {
 }
 
 void vkp_framegen_device_lost(void) {
+    vkp_snapdragon_route(0);
     if (framegen_count_loss()) {
         int kind = atomic_load(&g_kind);
         mark_failed(kind);
@@ -423,7 +456,8 @@ static int engine_usable(void) {
     int kind = atomic_load(&g_kind);
     int ready = atomic_load(&g_dev_ready);
     int lost = atomic_load(&g_dev_lost);
-    int caps_ok = kind == VKP_FG_ENGINE_ZEROFG ? atomic_load(&g_caps_zero_ok) :
+    int caps_ok = kind == VKP_FG_ENGINE_SNAPDRAGON ? 1 :
+                  kind == VKP_FG_ENGINE_ZEROFG ? atomic_load(&g_caps_zero_ok) :
                   kind == VKP_FG_ENGINE_DDFG ? atomic_load(&g_caps_ddfg_ok) :
                   atomic_load(&g_caps_lsfg_ok);
     return ready && !lost && caps_ok && !start_failed_for(kind);
@@ -563,6 +597,7 @@ int vkp_framegen_run(VkCommandBuffer cmd, VkImage scene, VkImageView scene_view,
     g_completion_issue = 0;
     const int lent = (g_direct_lent_img != VK_NULL_HANDLE && scene == g_direct_lent_img);
     g_direct_lent_img = VK_NULL_HANDLE;
+    if (kind == VKP_FG_ENGINE_SNAPDRAGON) return 0;
     if (!armed || !engine_usable() || w <= 0 || h <= 0) { log_arm_transition(0, kind, mult); return 0; }
     if (lent) {
         if (!g_engine_ok || kind != g_engine_kind || g_engine_cache_gen != atomic_load(&g_cache_gen))
@@ -719,7 +754,7 @@ int vkp_framegen_run(VkCommandBuffer cmd, VkImage scene, VkImageView scene_view,
 }
 
 int vkp_framegen_queues(void) {
-    return vkp_framegen_active() && g_engine_ok && (g_ring_n > 0 || g_t2_active) && fge_lsfg_npu_queues();
+    return vkp_framegen_lsfg_npu() && vkp_framegen_active() && g_engine_ok && (g_ring_n > 0 || g_t2_active) && fge_lsfg_npu_queues();
 }
 
 int vkp_framegen_queue_ready(int make_room) {

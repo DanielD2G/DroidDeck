@@ -13,7 +13,7 @@
         <item>コントローラーはSteamにSteam Deckコントローラーとして認識されます。セッション設定でSteam Controller、DualShock 4、DualSense、Xbox 360パッドに切り替えられます。変更は次のセッションから反映されます。</item>
         <item>コントローラーの戻るを長押しすると、Steamのクイックアクセスメニューが開きます。セッション設定で「戻る長押しでSteamショートカット」をオンにしておく必要があります。</item>
         <item>バックグラウンド動作は、アプリを離れたときの挙動を決めます。ネイティブはSteamをスリープに備えさせ、自動は一時停止し、手動は「再開」を待ち、しないは実行し続けます。</item>
-        <item>Steamのゲームは、クイックアクセスにあるSteamのフレームレート制限を使います。上限を均等に割り切れるリフレッシュレートがあれば、ディスプレイはそれに切り替わります。</item>
+        <item>DroidDeck → パフォーマンス → フレームレート制限</item>
         <item>セッションメニューの低遅延モードは、コントローラー入力を250 Hzではなく1000 Hzで送信します。その分、CPUとバッテリーの消費が少し増えます。</item>
         <item>各ゲームには、Proton、FEX、コンポーネント、環境設定を含む専用のプロファイルがあります。</item>
         <item>セッションメニューには、ボイスチャット用のマイク切り替えと、必要なときにセッションを凍結する「今すぐ一時停止」ボタンがあります。</item>
@@ -674,7 +674,7 @@
     <string name="driver_delete_in_use">ファイルが削除されます。使用中のため、デフォルトのドライバーに切り替わります。</string>
     <string name="drawer_page_display">表示</string>
     <string name="drawer_frame_limit">フレームレート制限</string>
-    <string name="drawer_frame_limit_note">このゲームのフレームレートを制限します。上限で割り切れるリフレッシュレートがあれば画面はそれに切り替わり、それ以外の上限では表示が不均一になることがあります。SteamゲームではクイックアクセスメニューにあるSteamのフレームレート制限を使用します。</string>
+    <string name="drawer_frame_limit_note">このゲームのフレームレートを制限します。上限で割り切れるリフレッシュレートがあれば画面はそれに切り替わり、それ以外の上限では表示が不均一になることがあります。</string>
     <string name="drawer_bfi">黒フレーム挿入</string>
     <string name="drawer_bfi_note">動きがくっきり: 各フレームの後に黒いリフレッシュが入ります。100 Hz 以上が必要で、ゲームはリフレッシュレートの半分で動作し、画面は暗くなります。フレーム生成中はオフです。</string>
     <string name="drawer_page_effects">エフェクト</string>
@@ -800,13 +800,8 @@
     <string name="drawer_texture_sharpness_note">マイナスのミップマップバイアス：テクスチャがシャープになりますが、ちらつきが出ることがあります。自動では、セッションが画面に合わせて拡大される倍率に合わせます。</string>
     <string name="drawer_touch_auto">自動（%1$s）</string>
     <string name="drawer_keyboard">キーボード</string>
-    <string name="drawer_latency">遅延</string>
     <string name="drawer_low_latency">低遅延モード</string>
     <string name="drawer_low_latency_hint">CPUとバッテリーの使用量が増えます</string>
-    <string name="drawer_low_latency_controller">低遅延コントローラー</string>
-    <string name="drawer_low_latency_controller_hint">コントローラーが 250 Hz ではなく 1000 Hz で報告されます。CPU 使用率がわずかに上がります。</string>
-    <string name="drawer_low_latency_touch">低遅延タッチ</string>
-    <string name="drawer_low_latency_touch_hint">タッチはフレームの結合を省略し、Steam のタッチは 1000 Hz で報告されます。CPU 使用率がわずかに上がります。</string>
     <string name="drawer_evdev_mouse">生のマウス経路</string>
     <string name="drawer_relative_mouse">相対マウス</string>
     <string name="drawer_relative_mouse_auto">自動</string>

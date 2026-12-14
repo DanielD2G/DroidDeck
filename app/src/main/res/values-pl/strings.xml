@@ -13,7 +13,7 @@
         <item>Twój kontroler jest widoczny dla Steam jako kontroler Steam Deck. W ustawieniach sesji przełącz go na Steam Controller, DualShock 4, DualSense lub pad Xbox 360; zmiana działa od następnej sesji.</item>
         <item>Przytrzymaj Wstecz na kontrolerze, aby otworzyć menu Szybki dostęp Steam. Opcja Przytrzymaj Wstecz dla skrótów Steam musi być włączona w ustawieniach sesji.</item>
         <item>Działanie w tle decyduje, co się dzieje po wyjściu z aplikacji: Natywnie przygotowuje Steam do uśpienia, Auto wstrzymuje go, Ręcznie czeka na Wznów, Nigdy pozostawia go uruchomionego.</item>
-        <item>Gry Steam używają Limitu klatek Steam w menu Szybki dostęp. Ekran przełącza się na częstotliwość odświeżania, przez którą limit dzieli się równo, jeśli taka istnieje.</item>
+        <item>DroidDeck → Wydajność → Limit klatek</item>
         <item>Tryb niskiego opóźnienia w menu sesji wysyła dane z kontrolera z częstotliwością 1000 Hz zamiast 250 Hz, kosztem nieco większego zużycia CPU i baterii.</item>
         <item>Każda gra ma własny profil z Proton, FEX, komponentami i ustawieniami środowiska.</item>
         <item>Menu sesji ma przełącznik mikrofonu do czatu głosowego i przycisk Wstrzymaj teraz, który zamraża sesję na żądanie.</item>
@@ -680,7 +680,7 @@
     <string name="driver_delete_in_use">Jego pliki zostaną usunięte. Jest w użyciu, więc zastąpi go domyślny.</string>
     <string name="drawer_page_display">Wyświetlacz</string>
     <string name="drawer_frame_limit">Limit klatek</string>
-    <string name="drawer_frame_limit_note">Ogranicza tę grę. Wyświetlacz przełącza się na częstotliwość odświeżania podzielną przez limit, jeśli taka jest; inne limity mogą wyglądać nierówno. Gry Steam używają limitu klatek Steam w menu szybkiego dostępu.</string>
+    <string name="drawer_frame_limit_note">Ogranicza tę grę. Wyświetlacz przełącza się na częstotliwość odświeżania podzielną przez limit, jeśli taka jest; inne limity mogą wyglądać nierówno.</string>
     <string name="drawer_bfi">Wstawianie czarnych klatek</string>
     <string name="drawer_bfi_note">Ostrzejszy ruch: po każdej klatce następuje czarne odświeżenie. Wymaga 100 Hz lub więcej; gra działa z połową częstotliwości odświeżania i jest ciemniejsza. Wyłączone przy generowaniu klatek.</string>
     <string name="drawer_page_effects">Efekty</string>
@@ -806,13 +806,8 @@
     <string name="drawer_texture_sharpness_note">Ujemny bias mipmap: ostrzejsze tekstury, trochę migotania. Auto dopasowuje się do tego, jak bardzo sesja jest powiększona na ekranie.</string>
     <string name="drawer_touch_auto">Auto (%1$s)</string>
     <string name="drawer_keyboard">Klawiatura</string>
-    <string name="drawer_latency">Opóźnienie</string>
     <string name="drawer_low_latency">Tryb niskiego opóźnienia</string>
     <string name="drawer_low_latency_hint">Zwiększa użycie CPU i baterii</string>
-    <string name="drawer_low_latency_controller">Kontroler o niskim opóźnieniu</string>
-    <string name="drawer_low_latency_controller_hint">Kontroler raportuje z częstotliwością 1000 Hz zamiast 250 Hz. Nieco więcej CPU.</string>
-    <string name="drawer_low_latency_touch">Dotyk o niskim opóźnieniu</string>
-    <string name="drawer_low_latency_touch_hint">Dotknięcia pomijają łączenie klatek; sterowanie dotykiem Steam działa z 1000 Hz. Nieco więcej CPU.</string>
     <string name="drawer_evdev_mouse">Surowy kanał myszy</string>
     <string name="drawer_relative_mouse">Mysz względna</string>
     <string name="drawer_relative_mouse_auto">Automatycznie</string>

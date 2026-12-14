@@ -148,14 +148,29 @@ class SessionControlDesignTest {
     }
 
     @Test
-    fun legacyFrameGenerationStillUsesTheFlatOptions() {
+    fun launcherShowsInstalledEnginesAndHidesUnavailableLosslessMultipliers() {
         compose.setContent {
             DroidDeckTheme {
-                FrameGenMenu(FrameGen.Mode.OFF, Lossless.State.NONE, {}, legacyButtons = true)
+                FrameGenMenu(FrameGen.Mode.OFF, Lossless.State.NONE, {})
             }
         }
         engineAnchor.assertDoesNotExist()
         compose.onNodeWithText("ZeroFG 2×").assertExists()
+        compose.onNodeWithText("LSFG 2×").assertDoesNotExist()
+        compose.onNodeWithText("Snapdragon 2×").assertExists()
+    }
+
+    @Test
+    fun inactiveEngineHasNoMultiplierOrPacer() {
+        compose.setContent {
+            DroidDeckTheme {
+                FrameGenMenu(FrameGen.Mode.OFF, Lossless.State.NONE, {}, sessionHost = rememberMenuHost())
+            }
+        }
+        engineAnchor.assertExists()
+        for (name in listOf("2×", "3×", "4×", "ZeroPacer")) {
+            compose.onNodeWithText(name, substring = true).assertDoesNotExist()
+        }
     }
 
     @Test

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "framegen_bridge.c"
+void snapdragon_stop(void) {}
 
 #define RGBA8 VK_FORMAT_R8G8B8A8_UNORM
 #define FRAMES 600

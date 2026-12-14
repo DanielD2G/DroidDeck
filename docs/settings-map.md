@@ -82,11 +82,12 @@ Links of the form `droiddeck://settings/<section>` open a Settings section direc
 
 | Setting | Where | Also matches |
 | --- | --- | --- |
-| Frame limit | In-game menu › Display | fps, cap, limit, non-steam, desktop |
-| Frame generation | In-game menu › Display | lsfg, lossless, fps |
+| Frame limit | In-game menu › Performance | fps, cap, limit, steam games, non-steam, desktop |
+| Engine | In-game menu › Frame generation | lsfg, lossless, snapdragon, adreno, fps |
 | Scaling filter | In-game menu › Display | upscale, fsr, sharpness |
-| Performance HUD | In-game menu › Performance HUD | fps, counter, overlay, performance |
-| Hold the GPU at its top clock | In-game menu › Performance HUD | gpu, clock, max |
+| Low latency mode | In-game menu › Performance | latency, controller, gamepad, touch |
+| Performance HUD | In-game menu › Performance | fps, counter, overlay, performance |
+| Hold the GPU at its top clock | In-game menu › Performance | gpu, clock, max |
 | Touchscreen | In-game menu › Controller | touch, mouse, direct, touchpad, click |
 | Touch controls | In-game menu › Controller | on-screen, controls, steam touch, visibility, opacity, size |
 | On-screen layout | In-game menu › Controller | touch layout, edit layout, on-screen, osc |
@@ -99,7 +100,6 @@ Links of the form `droiddeck://settings/<section>` open a Settings section direc
 
 | Setting | Where | Also matches |
 | --- | --- | --- |
-| Frame limit | Steam quick menu (•••) › Performance | fps, cap, limit, steam games |
 | Performance | Steam quick menu (•••) | performance overlay, fps, counter, tdp |
 
 ## Steam or Desktop options (swipe up)

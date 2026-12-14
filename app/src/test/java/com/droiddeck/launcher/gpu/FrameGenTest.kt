@@ -30,6 +30,18 @@ class FrameGenTest {
         assertEquals(FrameGen.Mode(FrameGen.ENGINE_LSFG, target = 90), FrameGen.mode(context))
     }
 
+    @Test fun snapdragonAlwaysUsesTwoAndRespectsGameOverrides() {
+        FrameGen.set(context, FrameGen.Mode(FrameGen.ENGINE_SNAPDRAGON, 4, target = 120))
+        val expected = FrameGen.Mode(FrameGen.ENGINE_SNAPDRAGON)
+        assertEquals(expected, FrameGen.mode(context, "2215430"))
+        assertEquals(2, FrameGen.mode(context).outputFactor)
+        FrameGen.setForGame(context, "2215430", FrameGen.Mode.OFF)
+        assertEquals(FrameGen.Mode.OFF, FrameGen.mode(context, "2215430"))
+        assertEquals(expected, FrameGen.mode(context, "other"))
+        FrameGen.clearGame(context, "2215430")
+        assertEquals(expected, FrameGen.mode(context, "2215430"))
+    }
+
     @Test fun zeroFgModeRoundTrips() {
         FrameGen.set(context, FrameGen.Mode(FrameGen.ENGINE_ZEROFG, 3))
         assertEquals(FrameGen.Mode(FrameGen.ENGINE_ZEROFG, 3), FrameGen.mode(context))

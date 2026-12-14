@@ -13,7 +13,7 @@
         <item>Tu control aparece en Steam como un control de Steam Deck. Cámbialo a Steam Controller, DualShock 4, DualSense o Xbox 360 en los ajustes de la sesión; se aplica en la próxima sesión.</item>
         <item>Mantén Atrás en tu control para abrir el menú Quick Access de Steam. «Mantener Atrás para atajos de Steam» debe estar activado en los ajustes de la sesión.</item>
         <item>Comportamiento en segundo plano decide qué pasa al salir de la app: Nativo prepara Steam para suspenderse, Auto lo pausa, Manual espera a Reanudar y Nunca lo mantiene en ejecución.</item>
-        <item>Los juegos de Steam usan el Límite de fotogramas de Steam en Quick Access. La pantalla cambia a una frecuencia de actualización que el límite divida exactamente, si existe.</item>
+        <item>Ajusta el límite de fotogramas en el menú Rendimiento de DroidDeck. Para un ritmo uniforme, elige un valor que divida la frecuencia de la pantalla.</item>
         <item>El Modo de baja latencia del menú de sesión envía la entrada del control a 1000 Hz en lugar de 250 Hz, a cambio de un poco más de CPU y batería.</item>
         <item>Cada juego tiene su propio perfil con Proton, FEX, componentes y ajustes de entorno.</item>
         <item>El menú de sesión tiene un interruptor de micrófono para el chat de voz y un botón Suspender ahora para congelar la sesión cuando quieras.</item>
@@ -678,7 +678,7 @@
     <string name="driver_delete_in_use">Sus archivos se eliminan. Está en uso, así que pasa a usarse el predeterminado.</string>
     <string name="drawer_page_display">Pantalla</string>
     <string name="drawer_frame_limit">Límite de fotogramas</string>
-    <string name="drawer_frame_limit_note">Limita este juego. La pantalla cambia a una frecuencia de actualización que sea múltiplo exacto del límite cuando la hay; otros límites pueden verse irregulares. Los juegos de Steam usan el Límite de fotogramas de Steam en el menú Quick Access.</string>
+    <string name="drawer_frame_limit_note">Limita este juego. La pantalla cambia a una frecuencia de actualización que sea múltiplo exacto del límite cuando la hay; otros límites pueden verse irregulares.</string>
     <string name="drawer_bfi">Inserción de cuadros negros</string>
     <string name="drawer_bfi_note">Movimiento más nítido: cada cuadro va seguido de un refresco negro. Requiere 100 Hz o más; el juego corre a la mitad de la frecuencia y se ve más oscuro. Se apaga con la generación de cuadros.</string>
     <string name="drawer_page_effects">Efectos</string>
@@ -828,13 +828,8 @@
     <string name="drawer_texture_sharpness_note">Un sesgo de mip negativo: texturas más nítidas, algo de parpadeo. Auto sigue cuánto se amplía la sesión a la pantalla.</string>
     <string name="drawer_touch_auto">Auto (%1$s)</string>
     <string name="drawer_keyboard">Teclado</string>
-    <string name="drawer_latency">Latencia</string>
     <string name="drawer_low_latency">Modo de baja latencia</string>
-    <string name="drawer_low_latency_hint">Aumenta el uso de CPU y batería</string>
-    <string name="drawer_low_latency_controller">Control de baja latencia</string>
-    <string name="drawer_low_latency_controller_hint">El control informa a 1000 Hz en lugar de 250 Hz. Usa algo más de CPU.</string>
-    <string name="drawer_low_latency_touch">Táctil de baja latencia</string>
-    <string name="drawer_low_latency_touch_hint">Los toques omiten la agrupación de fotogramas; los controles táctiles de Steam van a 1000 Hz. Usa algo más de CPU.</string>
+    <string name="drawer_low_latency_hint">Los sticks pueden enviar cambios cada 1 ms. Aumenta el uso de CPU y batería.</string>
     <string name="drawer_evdev_mouse">Canal de ratón sin procesar</string>
     <string name="drawer_relative_mouse">Ratón relativo</string>
     <string name="drawer_relative_mouse_auto">Automático</string>
@@ -4276,4 +4271,14 @@
     <string name="shader_prep_start">Preparar</string>
     <string name="shader_prep_preparing">Preparando shaders</string>
     <string name="shader_prep_clear">Borrar caché de sombreadores</string>
+    <string name="drawer_page_performance">Rendimiento</string>
+    <string name="drawer_section_pacing">Ritmo de fotogramas</string>
+    <string name="drawer_local_steam_limit">DroidDeck limita los fotogramas reales antes de la generación. El límite se comparte entre juegos de Steam. Desactiva los demás limitadores.</string>
+    <string name="frame_gen_engine">Motor</string>
+    <string name="frame_gen_use_global">Usar el ajuste global</string>
+    <string name="frame_gen_snapdragon">Snapdragon 2×</string>
+    <string name="snapdragon_hint">Adreno predice un fotograma después de cada fotograma real. Requiere pantalla completa, SDR y presentación sin copia.</string>
+    <string name="snapdragon_unavailable">Este dispositivo no ofrece flujo óptico Adreno compatible. Solo se mostrarán fotogramas reales.</string>
+    <string name="snapdragon_failed">Falló la generación de Adreno. Se muestran fotogramas reales. Vuelve a seleccionar el motor para reintentar.</string>
+    <string name="snapdragon_waiting">Se necesita un juego SDR en pantalla completa, presentación sin copia y una frecuencia de pantalla que admita el doble de fotogramas.</string>
 </resources>

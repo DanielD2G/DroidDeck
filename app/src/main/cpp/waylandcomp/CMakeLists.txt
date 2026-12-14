@@ -37,11 +37,26 @@ add_library(droiddeckwayland SHARED
         generated/single-pixel-buffer-v1-protocol.c
         generated/droiddeck-ahb-v1-protocol.c
         generated/droiddeck-refresh-v1-protocol.c
+        src/snapdragon_fg.cpp
         src/framegen_bridge.c
         src/framegen_jni.c
         src/hudframes.c
         src/hudframes_jni.c
 )
+find_program(SNAPDRAGON_GLSLC glslc HINTS
+    "${CMAKE_ANDROID_NDK}/shader-tools/${ANDROID_HOST_TAG}"
+    "${CMAKE_ANDROID_NDK}/shader-tools/darwin-x86_64"
+    "${CMAKE_ANDROID_NDK}/shader-tools/linux-x86_64"
+    "${CMAKE_ANDROID_NDK}/shader-tools/windows-x86_64" REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+foreach(stage luma predict)
+    set(shader "${CMAKE_CURRENT_SOURCE_DIR}/src/snapdragon_${stage}.comp")
+    set(header "${CMAKE_CURRENT_BINARY_DIR}/snapdragon_${stage}.inc")
+    add_custom_command(OUTPUT "${header}" COMMAND "${SNAPDRAGON_GLSLC}" -O -mfmt=c "${shader}" -o "${header}"
+                       DEPENDS "${shader}" VERBATIM)
+    target_sources(droiddeckwayland PRIVATE "${header}")
+endforeach()
+target_include_directories(droiddeckwayland PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(droiddeckwayland vulkan)
 option(DROIDDECK_FRAME_ACQUIRE_PROBE "Build opt-in signaled producer acquire protocol support" ON)
 if (DROIDDECK_FRAME_ACQUIRE_PROBE)
     target_sources(droiddeckwayland PRIVATE generated/droiddeck-frame-acquire-v1-protocol.c)

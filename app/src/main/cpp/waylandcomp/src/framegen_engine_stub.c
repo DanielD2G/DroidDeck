@@ -90,5 +90,5 @@ void fge_pacer_last(uint32_t *skipped, int *held) { *skipped = 0; *held = 0; }
 void fge_telemetry(float *accepted, float *source_rate, float *thermal) {
     *accepted = 0.0f; *source_rate = 0.0f; *thermal = -1.0f;
 }
-const char *fge_engine_name(int kind) { return kind == 2 ? "ZeroFG" : kind == 1 ? "DD-FG Native" : "LSFG Native"; }
+const char *fge_engine_name(int kind) { return kind == 3 ? "Snapdragon" : kind == 2 ? "ZeroFG" : kind == 1 ? "DD-FG Native" : "LSFG Native"; }
 const char *fge_build_info(void) { return "stub"; }

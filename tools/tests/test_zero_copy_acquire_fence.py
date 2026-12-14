@@ -69,7 +69,8 @@ static const void *droiddeck_surface_color(struct surface *s) { (void)s; return 
 static void droiddeck_surface_describe(struct surface *s, char *out, size_t n) { (void)s; snprintf(out, n, "game"); }
 static void droiddeck_log(const char *tag, const char *fmt, ...) { (void)tag; (void)fmt; ++logs; }
 static int sc_layer_present_ahb(AHardwareBuffer *a, int w, int h, int acquire, void *token, int sw, int sh,
-                                const struct vkp_draw *d, const void *color, uint32_t format) {
+                                const struct vkp_draw *d, const void *color, uint32_t format, int predict) {
+    assert(!predict);
     (void)a; (void)w; (void)h; (void)token; (void)sw; (void)sh; (void)d; (void)color; (void)format;
     ++presents; presented_acquire = acquire;
     if (acquire >= 0) close(acquire);
@@ -86,7 +87,7 @@ static void run(int fd, int can_export, int copyable) {
     ab.id = 7; ab.w = 64; ab.h = 64; ab.fence_fd = -1;
     b.slot = &ab;
     export_ok = can_export;
-    int r = ahb_swapchain_present(&b, &s, 64, 64, draw);
+    int r = ahb_swapchain_present(&b, &s, 64, 64, draw, 0);
     if (explicit_proof) {
         assert(exports == 0 && polls == 0);
         if (explicit_proof == 1) {
@@ -99,7 +100,7 @@ static void run(int fd, int can_export, int copyable) {
         assert(r == 0 && presents == 1 && presented_acquire >= 0 && ab.on_layer && g_stat_zero_copy == 1 && polls == 0);
     } else if (copyable) {
         assert(r == -1 && presents == 0 && !ab.on_layer && g_stat_zero_copy == 0 && polls == (fd >= 0));
-        r = ahb_swapchain_present(&b, &s, 64, 64, draw);
+        r = ahb_swapchain_present(&b, &s, 64, 64, draw, 0);
         assert(r == -1 && presents == 0 && logs == 1);
     } else {
         assert(r == 0 && presents == 1 && presented_acquire == -1 && ab.on_layer && polls == (fd >= 0));

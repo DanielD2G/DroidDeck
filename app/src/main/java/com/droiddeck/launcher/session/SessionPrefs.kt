@@ -429,6 +429,7 @@ object SessionPrefs {
 
     fun fpsLimitKey(mode: String?, game: String?): String? = when (mode) {
         SessionService.MODE_RUN -> game?.trim()?.takeIf(com.droiddeck.launcher.frontend.GameLaunchLink::validId)?.let { "fpsLimit.game.$it" }
+        SessionService.MODE_STEAM -> "fpsLimit.steam"
         SessionService.MODE_DESKTOP -> "fpsLimit.desktop"
         else -> null
     }
@@ -1970,6 +1971,11 @@ object SessionPrefs {
 
     fun compositorFpsLimit(mirrorRefreshLimit: Int, sessionLimit: Int = 0, hostCap: Int = 0): Int =
         listOf(mirrorRefreshLimit, sessionLimit, hostCap).filter { it > 0 }.minOrNull() ?: FPS_UNPACED
+
+    fun layerLimit(source: Int, factor: Int, target: Int, mirror: Int): Int {
+        if (source <= 0 || factor <= 1) return source
+        return compositorFpsLimit(mirror, if (target > 0) target else source * factor)
+    }
 
     fun layerFrameRate(ownLimit: Int, refreshHz: Float, blackFrameInsertion: Boolean): Float =
         if (ownLimit > 0 && !blackFrameInsertion) ownLimit.toFloat() else refreshHz

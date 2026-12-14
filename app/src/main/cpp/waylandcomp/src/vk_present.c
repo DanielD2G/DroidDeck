@@ -3282,7 +3282,7 @@ int vkp_render(int scene_w, int scene_h, const struct vkp_draw *draws, int n) {
         vkp_apply_window_request();
         sc_layer_hide_overlay();
         if (n > 0) {
-            if (sc_layer_present_pass(draws, n, scene_w, scene_h) != 0) {
+            if (sc_layer_present_pass(draws, n, scene_w, scene_h, 0) != 0) {
                 static int said;
                 if (!said) { said = 1; droiddeck_log("error", "Quest scene layer unavailable; retaining the previous frame rather than using the corrupt Android swapchain"); }
                 return -1;

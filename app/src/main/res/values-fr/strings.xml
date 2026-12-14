@@ -13,7 +13,7 @@
         <item>Votre manette apparaît dans Steam comme une manette Steam Deck. Passez à une manette Steam Controller, DualShock 4, DualSense ou Xbox 360 dans les paramètres de session ; le changement s\'applique à la session suivante.</item>
         <item>Maintenez Retour sur votre manette pour ouvrir le menu Accès rapide de Steam. L\'option Maintenir Retour pour les raccourcis Steam doit être activée dans les paramètres de session.</item>
         <item>Comportement en arrière-plan détermine ce qui se passe quand vous quittez l\'application : Natif prépare Steam à la mise en veille, Auto le met en pause, Manuel attend Reprendre, Jamais le laisse tourner.</item>
-        <item>Les jeux Steam utilisent la Limite d\'images de Steam dans Accès rapide. L\'écran passe à une fréquence de rafraîchissement que la limite divise exactement, s\'il en existe une.</item>
+        <item>DroidDeck → Performance → Limite d\'images</item>
         <item>Le Mode faible latence du menu de session envoie les commandes de la manette à 1000 Hz au lieu de 250 Hz, pour un peu plus de CPU et de batterie.</item>
         <item>Chaque jeu a son propre profil avec Proton, FEX, composants et paramètres d\'environnement.</item>
         <item>Le menu de session propose un bouton micro pour le chat vocal et un bouton Mettre en pause maintenant pour figer la session à la demande.</item>
@@ -678,7 +678,7 @@
     <string name="driver_delete_in_use">Ses fichiers seront supprimés. Comme il est en cours d\'utilisation, le pilote par défaut sera utilisé à la place.</string>
     <string name="drawer_page_display">Affichage</string>
     <string name="drawer_frame_limit">Limite d\'images</string>
-    <string name="drawer_frame_limit_note">Limite ce jeu. L\'écran passe à une fréquence de rafraîchissement multiple de la limite lorsqu\'il en propose une ; les autres limites peuvent paraître irrégulières. Les jeux Steam utilisent la limite d\'images de Steam dans le menu d\'accès rapide.</string>
+    <string name="drawer_frame_limit_note">Limite ce jeu. L\'écran passe à une fréquence de rafraîchissement multiple de la limite lorsqu\'il en propose une ; les autres limites peuvent paraître irrégulières.</string>
     <string name="drawer_bfi">Insertion d\'images noires</string>
     <string name="drawer_bfi_note">Mouvement plus net : chaque image est suivie d\'un rafraîchissement noir. Nécessite 100 Hz ou plus ; le jeu tourne à la moitié de la fréquence et paraît plus sombre. Désactivé avec la génération d\'images.</string>
     <string name="drawer_page_effects">Effets</string>
@@ -804,13 +804,8 @@
     <string name="drawer_texture_sharpness_note">Un biais de mip négatif : textures plus nettes, un peu de scintillement. Auto s\'adapte au facteur d\'agrandissement de la session à l\'écran.</string>
     <string name="drawer_touch_auto">Auto (%1$s)</string>
     <string name="drawer_keyboard">Clavier</string>
-    <string name="drawer_latency">Latence</string>
     <string name="drawer_low_latency">Mode faible latence</string>
     <string name="drawer_low_latency_hint">Augmente l\'utilisation du CPU et de la batterie</string>
-    <string name="drawer_low_latency_controller">Manette à faible latence</string>
-    <string name="drawer_low_latency_controller_hint">La manette émet à 1000 Hz au lieu de 250 Hz. Un peu plus de CPU.</string>
-    <string name="drawer_low_latency_touch">Tactile à faible latence</string>
-    <string name="drawer_low_latency_touch_hint">Les touchers ignorent le regroupement d\'images ; les commandes tactiles Steam passent à 1000 Hz. Un peu plus de CPU.</string>
     <string name="drawer_evdev_mouse">Canal souris brut</string>
     <string name="drawer_relative_mouse">Souris relative</string>
     <string name="drawer_relative_mouse_auto">Automatique</string>

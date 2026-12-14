@@ -32,7 +32,6 @@ internal fun FrameGenGroup(s: FrontEndState, a: FrontEndActions) {
                             host.open = null
                         },
                         focusModifier = Modifier.focusRequester(firstItemFocus),
-                        legacyButtons = true,
                     )
                 }
             }

@@ -3621,12 +3621,19 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
         return SessionPrefs.hostFrameCap(display.refreshRate, display.mode.refreshRate)
     }
 
+    private fun localFpsLimit(): Int =
+        if (SessionState.mode == SessionService.MODE_STEAM || noSteamSession()) SessionState.fpsLimit else 0
+
     private fun compositorFpsLimit(): Int = SessionPrefs.compositorFpsLimit(
-        mirrorRefreshLimit(), if (noSteamSession()) SessionState.fpsLimit else 0, hostCap = hostFrameCap(),
+        mirrorRefreshLimit(), localFpsLimit(), hostCap = hostFrameCap(),
     )
 
-    private fun outputFpsLimit(): Int =
-        SessionPrefs.compositorFpsLimit(mirrorRefreshLimit(), if (noSteamSession()) SessionState.fpsLimit else 0)
+    private fun sourceFpsLimit(): Int = SessionPrefs.compositorFpsLimit(mirrorRefreshLimit(), localFpsLimit())
+
+    private fun outputFpsLimit(): Int {
+        val fg = appliedFrameGenMode
+        return SessionPrefs.layerLimit(sourceFpsLimit(), fg?.outputFactor ?: 1, fg?.target ?: 0, mirrorRefreshLimit())
+    }
 
     private var panelHeld = false
     private val panelHeldCheck = Runnable {
@@ -3647,7 +3654,7 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
     private fun applyOutputPacing() {
         val frameGen = appliedFrameGenMode
         pacedFrameGenMode = frameGen
-        val ownLimit = outputFpsLimit()
+        val ownLimit = sourceFpsLimit()
         val content = PerfMode.contentRate(
             PerfMode.pacedRate(ownLimit, guestFrameRate, guestRefresh, contentCadence.rate),
             frameGen?.outputFactor ?: 1, frameGen?.target ?: 0,

@@ -3151,6 +3151,15 @@ void droiddeck_stream_frame(AHardwareBuffer *ahb) {
 unsigned droiddeck_stream_frames(void) { return atomic_load(&g_stream_frames); }
 
 static int64_t g_scene_due_ns;
+static int g_scene_limit;
+
+static int64_t scene_clock(int64_t now, int64_t vsync, int64_t period) {
+    return vsync > 0 && now >= vsync && now - vsync < period ? vsync : now;
+}
+
+static int64_t scene_deadline(int limit) {
+    return g_scene_limit == limit ? g_scene_due_ns : 0;
+}
 
 static int scene_held_for_limit(int64_t now, int64_t due, int limit, int unpaced) {
     if (limit <= 0 || unpaced || due <= 0) return 0;
@@ -3196,7 +3205,10 @@ static int on_pictures_finished(int fd, uint32_t mask, void *data) {
 }
 
 static void render_scene(void) {
-    g_scene_due_ns = scene_next_due(now_ns(), g_scene_due_ns, g_fps_limit);
+    const int limit = g_fps_limit;
+    const int64_t stamp = scene_clock(now_ns(), g_tick_vsync_ns, g_refresh_ns);
+    g_scene_due_ns = scene_next_due(stamp, scene_deadline(limit), limit);
+    g_scene_limit = limit;
     if (atomic_load(&g_stream_on)) {
         g_dirty_since_ns = 0;
         g_zero_copy_shown = NULL;
@@ -3241,7 +3253,9 @@ static void render_scene(void) {
 
     int rendered = 0;
     int fx_on = vkp_effects_active();
-    int framegen = vkp_framegen_active();
+    const int snapdragon = vkp_snapdragon_active();
+    int framegen = !snapdragon && vkp_framegen_active();
+    int predict = 0;
     if (!framegen) vkp_framegen_idle();
     const int cardboard = vkp_cardboard_active();
     struct hdr_scene hs;
@@ -3371,11 +3385,12 @@ static void render_scene(void) {
                    "the game's frames cannot be imported by the compositor: shown zero-copy, %s skipped",
                    framegen ? "frame generation" : "effects");
     }
+    predict = snapdragon && li >= 0 && !hs.n_hdr && framegen_fits_layer() && sc_layer_queues();
     if (li >= 0 || ls) {
         vkp_apply_window_request();
         int r = -1;
         const int fg_pass = framegen && (fx_pass || vkp_framegen_late_real()) && li >= 0;
-        if (framegen && li >= 0) settle_unwaited();
+        if ((framegen || predict) && li >= 0) settle_unwaited();
         const int generated = (framegen && li >= 0)
                                   ? sc_layer_present_generated(&dl.d[li], 1, NULL, w, h, fg_pass,
                                                                ls ? droiddeck_surface_color(ls) : NULL) : 0;
@@ -3393,8 +3408,8 @@ static void render_scene(void) {
             r = generated >= 0 ? 0 : -1;
         else if (generated >= 0 && ls && ls->dmabuf_buf && ahb_swapchain_has_ahb(ls->dmabuf_buf) &&
                  (!fx_on || li < 0 || (!framegen && !hs.n_hdr && !over && vkp_upscaler_is_identity(w, h, ld))))
-            r = ahb_swapchain_present(ls->dmabuf_buf, ls, w, h, ld);
-        if (!fg_pass && generated >= 0 && !fx_on && !framegen && r != 0) {
+            r = ahb_swapchain_present(ls->dmabuf_buf, ls, w, h, ld, predict);
+        if (!fg_pass && generated >= 0 && !fx_on && !framegen && !predict && r != 0) {
             if (!ls || !ls->dmabuf_buf)
                 note_zero_copy_fallback(ls, NULL, ZERO_COPY_NO_SURFACE_BUFFER, w, h, r);
             else if (!ahb_swapchain_has_ahb(ls->dmabuf_buf))
@@ -3407,10 +3422,10 @@ static void render_scene(void) {
         int ov = 0, ov_done = 0;
         if (!fg_pass && generated >= 0 && r != 0 && li >= 0) {
             if (fx_on) {
-                r = sc_layer_present_pass(&dl.d[li], 1, w, h);
+                r = sc_layer_present_pass(&dl.d[li], 1, w, h, predict);
             } else {
                 r = sc_layer_present(dl.d[li].img, w, h, ld, ls ? droiddeck_surface_color(ls) : NULL,
-                                     over == 1 ? &dl.d[li + 1] : NULL, &ov);
+                                     over == 1 ? &dl.d[li + 1] : NULL, &ov, predict);
                 ov_done = 1;
             }
         }
@@ -3450,6 +3465,7 @@ static void render_scene(void) {
                  : "it is not the one fullscreen window (only that one gets its own display layer)";
     }
     }
+    if (!predict) vkp_snapdragon_route(0);
     free(hs.is_hdr);
     watch_queued_frames();
     if (hdr_copy && rendered && droiddeck_color_hdr_open()) hdr_count_copied(&dl, hdr_copy);
@@ -3484,7 +3500,8 @@ static void render_scene(void) {
 static int on_fallback_timer(void *data) {
     g_fallback_armed = 0;
     if (!g_dirty) return 0;
-    if (scene_held_for_limit(now_ns(), g_scene_due_ns, g_fps_limit, g_release_unpaced)) schedule_render();
+    const int limit = g_fps_limit;
+    if (scene_held_for_limit(now_ns(), scene_deadline(limit), limit, g_release_unpaced)) schedule_render();
     else render_scene();
     return 0;
 }
@@ -3621,7 +3638,9 @@ static void on_vsync(int64_t frame_time_ns) {
         g_tick_held = 1;
         return;
     }
-    if (g_dirty && scene_held_for_limit(now, g_scene_due_ns, g_fps_limit, g_release_unpaced)) return;
+    const int limit = g_fps_limit;
+    if (g_dirty && scene_held_for_limit(scene_clock(now, frame_time_ns, g_refresh_ns),
+                                       scene_deadline(limit), limit, g_release_unpaced)) return;
     if (g_dirty && !scene_waits_for_game(now)) render_scene();
 }
 

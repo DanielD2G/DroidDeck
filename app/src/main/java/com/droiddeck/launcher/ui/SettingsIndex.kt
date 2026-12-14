@@ -146,11 +146,12 @@ internal object SettingsIndex {
         SettingsEntry(SettingsPlace.SETTINGS, R.string.setup_agent_commands, section = SettingsSection.DEVELOPER, words = listOf("debugging tools", "cli"), developer = true),
         SettingsEntry(SettingsPlace.SETTINGS, R.string.setup_graphics_logs, section = SettingsSection.DEVELOPER, words = listOf("logs", "gpu"), developer = true),
 
-        d(R.string.drawer_page_display, R.string.drawer_frame_limit, "fps", "cap", "limit", "non-steam", "desktop"),
-        d(R.string.drawer_page_display, R.string.frame_gen_title, "lsfg", "lossless", "fps"),
+        d(R.string.drawer_page_performance, R.string.drawer_frame_limit, "fps", "cap", "limit", "steam games", "non-steam", "desktop"),
+        d(R.string.frame_gen_title, R.string.frame_gen_engine, "lsfg", "lossless", "snapdragon", "adreno", "fps"),
         d(R.string.drawer_page_display, R.string.display_filter, "upscale", "fsr", "sharpness"),
-        d(R.string.drawer_hud, R.string.drawer_hud, "fps", "counter", "overlay", "performance"),
-        d(R.string.drawer_hud, R.string.perf_gpuclock, "gpu", "clock", "max"),
+        d(R.string.drawer_page_performance, R.string.drawer_low_latency, "latency", "controller", "gamepad", "touch"),
+        d(R.string.drawer_page_performance, R.string.drawer_hud, "fps", "counter", "overlay", "performance"),
+        d(R.string.drawer_page_performance, R.string.perf_gpuclock, "gpu", "clock", "max"),
         d(R.string.drawer_page_controller, R.string.input_touchscreen, "touch", "mouse", "direct", "touchpad", "click"),
         d(R.string.drawer_page_controller, R.string.flow_touch_controls, "on-screen", "controls", "steam touch", "visibility", "opacity", "size"),
         d(R.string.drawer_page_controller, R.string.flow_layout, "touch layout", "edit layout", "on-screen", "osc"),
@@ -159,7 +160,6 @@ internal object SettingsIndex {
         d(R.string.mode_session, R.string.report_problem, "logs", "log", "bug", "crash", "share", "zip"),
         d(R.string.mode_session, R.string.mode_suspend, "sleep", "background", "native", "resume"),
 
-        SettingsEntry(SettingsPlace.STEAM_QAM, R.string.drawer_frame_limit, R.string.perf_title, words = listOf("fps", "cap", "limit", "steam games")),
         SettingsEntry(SettingsPlace.STEAM_QAM, R.string.perf_title, words = listOf("performance overlay", "fps", "counter", "tdp")),
 
         sh(R.string.drawer_page_display, R.string.display_session, "resolution", "scaling", "hdr", "refresh", "zero-copy"),

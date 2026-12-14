@@ -27,6 +27,9 @@ HARNESS = r'''
 #include <stdint.h>
 #include <stdio.h>
 
+static int g_scene_limit;
+static int64_t g_scene_due_ns;
+
 @FUNCTIONS@
 
 #define MS 1000000LL
@@ -44,6 +47,20 @@ static int run(int64_t refresh, int limit, int64_t jitter, int seconds) {
 }
 
 int main(void) {
+    g_scene_limit = 30;
+    g_scene_due_ns = 100 * MS;
+    assert(scene_deadline(30) == 100 * MS);
+    assert(scene_deadline(60) == 0);
+    assert(scene_deadline(0) == 0);
+    assert(scene_clock(120 * MS, 100 * MS, 8 * MS) == 120 * MS);
+    int64_t due = 0;
+    for (int i = 0; i < 1200; ++i) {
+        int64_t tick = 1000 * MS + i * 8333333LL;
+        int64_t stamp = scene_clock(tick + (i * 37 % 7) * MS, tick, 8333333LL);
+        int held = scene_held_for_limit(stamp, due, 30, 0);
+        assert(held == (i % 4 != 0));
+        if (!held) due = scene_next_due(stamp, due, 30);
+    }
     assert(!scene_held_for_limit(100 * MS, 0, 30, 0));
     assert(!scene_held_for_limit(100 * MS, 130 * MS, 0, 0));
     assert(!scene_held_for_limit(100 * MS, 130 * MS, 30, 1));
@@ -87,7 +104,7 @@ class SceneLimitHoldTest(unittest.TestCase):
         if compiler is None:
             self.skipTest('A host C compiler is required')
         source = SOURCE.read_text()
-        harness = HARNESS.replace('@FUNCTIONS@', '\n'.join(extract_function(source, name) for name in ('scene_held_for_limit', 'scene_next_due')))
+        harness = HARNESS.replace('@FUNCTIONS@', '\n'.join(extract_function(source, name) for name in ('scene_clock', 'scene_deadline', 'scene_held_for_limit', 'scene_next_due')))
         with tempfile.TemporaryDirectory(prefix='droiddeck-scene-hold-') as folder:
             path = Path(folder)
             (path / 'hold.c').write_text(harness)

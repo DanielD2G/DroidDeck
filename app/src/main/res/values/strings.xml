@@ -41,7 +41,7 @@
         <item>Your controller shows up to Steam as a Steam Deck controller. Switch it to a Steam Controller, DualShock 4, DualSense or Xbox 360 pad in the session settings; it applies next session.</item>
         <item>Hold Back on your controller to open Steam\'s Quick Access menu. Hold Back for Steam shortcuts must be on in the session settings.</item>
         <item>Background behavior decides what happens when you leave the app: Native readies Steam for sleep, Auto pauses it, Manual waits for Resume, Never keeps it running.</item>
-        <item>Steam games use Steam\'s Frame Limit in Quick Access. The display switches to a refresh rate the cap divides evenly when it has one.</item>
+        <item>Set the frame limit in the DroidDeck Performance menu. The display switches to a refresh rate the cap divides evenly when it has one.</item>
         <item>Low latency mode in the session menu sends controller input at 1000 Hz instead of 250 Hz, for a bit more CPU and battery.</item>
         <item>Each game has its own profile with Proton, FEX, components and environment settings.</item>
         <item>The session menu has a microphone toggle for voice chat and a Suspend now button to freeze the session on demand.</item>
@@ -134,7 +134,7 @@
     <string name="game_env_xalia">Set to 0 to disable Proton’s gamepad-navigation helper for this game.</string>
     <string name="game_env_anticheat_offline">On by default. Starts an Easy Anti-Cheat game without its anti-cheat when the game supports offline play. Turn off to launch through Easy Anti-Cheat as usual. Online modes that require Easy Anti-Cheat remain unavailable.</string>
     <string name="game_env_hud">DXVK overlay for D3D9–11. fps displays frame rate; unset hides it.</string>
-    <string name="game_env_dxvk_config">DXVK settings separated by semicolons. Recent builds use dxvk.maxFrameRate for frame limiting; prefer Steam\'s Quick Access menu frame limiter for ordinary play.</string>
+    <string name="game_env_dxvk_config">DXVK settings separated by semicolons. Recent builds use dxvk.maxFrameRate for frame limiting; use the DroidDeck Performance menu for ordinary play.</string>
     <string name="game_env_cores">CPU cores for this game, such as 0-4 or 0,2,4, in place of the session\'s game cores. Fewer cores run cooler.</string>
     <string name="game_env_vkd3d_limit">D3D12 frame-rate limit. 0 disables the limit.</string>
     <string name="game_env_glthread">Mesa OpenGL threading. true can help CPU-limited OpenGL games; test per game.</string>
@@ -739,6 +739,7 @@
     <string name="driver_delete_in_use">Its files are removed. It\'s in use, so the default takes over.</string>
     <string name="drawer_page_display">Display</string>
     <string name="drawer_frame_limit">Frame limit</string>
+    <string name="drawer_local_steam_limit">DroidDeck limits real frames before generation. Applies to Steam sessions. Leave other limiters off for even pacing.</string>
     <string name="drawer_frame_limit_note">Remembered for this game, or for Desktop. The display switches to a refresh rate the cap divides evenly; other caps can look uneven.</string>
     <string name="drawer_bfi">Black frame insertion</string>
     <string name="drawer_bfi_note">Sharper motion: a black refresh follows every frame. Needs 100 Hz or more; the game runs at half the refresh rate and looks dimmer. Off while frame generation is on.</string>
@@ -922,13 +923,8 @@
     <string name="drawer_texture_sharpness_note">A negative mip bias: sharper textures, some shimmer. Auto matches how far the session is enlarged to the screen.</string>
     <string name="drawer_touch_auto">Auto (%1$s)</string>
     <string name="drawer_keyboard">Keyboard</string>
-    <string name="drawer_latency">Latency</string>
     <string name="drawer_low_latency">Low latency mode</string>
-    <string name="drawer_low_latency_hint">Increases CPU and battery usage</string>
-    <string name="drawer_low_latency_controller">Low-latency controller</string>
-    <string name="drawer_low_latency_controller_hint">Pad reports at 1000 Hz instead of 250 Hz. Slightly more CPU.</string>
-    <string name="drawer_low_latency_touch">Low-latency touch</string>
-    <string name="drawer_low_latency_touch_hint">Touches skip frame batching; Steam touch controls at 1000 Hz. Slightly more CPU.</string>
+    <string name="drawer_low_latency_hint">Allows stick updates every millisecond. Uses more CPU and battery.</string>
     <string name="drawer_evdev_mouse">Raw mouse channel</string>
     <string name="drawer_relative_mouse">Relative mouse</string>
     <string name="drawer_relative_mouse_auto">Auto</string>
@@ -4620,9 +4616,6 @@
     <string name="sheet_scope_other">Defaults · used each time this mode starts</string>
     <string name="sheet_all_settings">All settings</string>
     <string name="sheet_all_settings_hint">Applies to every mode</string>
-    <string name="drawer_frame_limit_steam">Set in Steam</string>
-    <string name="drawer_frame_limit_steam_hint">Steam games use the Frame Limit in Steam\'s quick menu › Performance</string>
-    <string name="drawer_open_steam_qam">Open</string>
     <string name="report_problem">Report a problem</string>
     <string name="report_problem_hint">Shares this session\'s logs for a bug report</string>
     <string name="drawer_hint_steam">Back opens this menu · Back twice opens Steam\'s menu</string>
@@ -4888,7 +4881,7 @@
     <string name="power_mode_max_hint">Keeps clocks higher to protect frame pacing.</string>
     <string name="power_mode_custom_hint">Your own limits, below.</string>
     <string name="power_target">Frame target</string>
-    <string name="power_target_hint">Games outside Steam follow this with the frame limit. For Steam games, set Steam\'s frame limit to match.</string>
+    <string name="power_target_hint">DroidDeck uses this target for the session frame limit, including Steam games.</string>
     <string name="power_status_warming">Learning this game</string>
     <string name="power_status_holding">Holding the target</string>
     <string name="power_status_raising">Giving clocks back</string>

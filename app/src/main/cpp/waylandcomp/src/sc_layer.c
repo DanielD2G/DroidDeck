@@ -4,6 +4,7 @@
 #include "droiddeck_color.h"
 #include "vk_present.h"
 #include "framegen_bridge.h"
+#include "snapdragon_fg.h"
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
 #include <android/rect.h>
@@ -136,6 +137,7 @@ static int load_api(void) {
 #define ASC_CHANGE_FRAME_RATE_ALWAYS  1
 
 static _Atomic float g_fps_want;
+extern volatile int g_fps_limit;
 
 void sc_layer_set_frame_rate(float fps) {
     atomic_store(&g_fps_want, fps > 0.0f ? fps : 0.0f);
@@ -232,6 +234,7 @@ static int64_t g_timeline_present_ns, g_timeline_deadline_ns, g_timeline_period_
 static int g_timeline_late;
 static int64_t g_cadence_seen_ns, g_cadence_gap_ns, g_cadence_target_ns;
 static int g_group_frames = 1, g_group_index;
+static int g_predicting;
 static int g_showing_queued;
 static unsigned g_stat_aimed_next, g_stat_aimed_later, g_stat_aimed_even;
 static int g_two_logged;
@@ -292,6 +295,30 @@ void sc_layer_frame_timeline(int64_t present_ns, int64_t deadline_ns, int64_t pe
 static int64_t cadence_target(int64_t now, int64_t earliest, int64_t period) {
     const int64_t gap = now - g_cadence_seen_ns;
     g_cadence_seen_ns = now;
+    const int limit = g_fps_limit;
+    if (limit > 0 && !g_showing_queued) {
+        const int64_t interval = 1000000000LL / limit;
+        const int64_t stride = (interval + period / 2) / period;
+        if (stride && llabs(stride * period - interval) <= interval / 200) {
+            const int64_t step = stride * period;
+            // Reserve one refresh for the two GPU fences, without stacking slack on each callback.
+            static int last_reserve;
+            const int reserve = g_predicting && stride >= 3;
+            const int64_t lead = g_cadence_target_ns + step - earliest;
+            if (gap > 0 && gap < 2 * step && last_reserve == reserve &&
+                llabs(g_cadence_gap_ns - step) < period / 16 &&
+                lead > -period / 2 && lead < step + period / 2) {
+                earliest += (lead + period / 2) / period * period;
+                g_stat_aimed_even++;
+            } else {
+                earliest += reserve * period;
+            }
+            last_reserve = reserve;
+            g_cadence_gap_ns = step;
+            g_cadence_target_ns = earliest;
+            return earliest;
+        }
+    }
     if (gap <= 0 || gap > 8 * period) {
         g_cadence_gap_ns = 0;
         g_cadence_target_ns = earliest;
@@ -734,18 +761,18 @@ static void slot_keep_fence(struct slot *s, int fd) {
     pthread_mutex_unlock(&g_lock);
 }
 
-static int take_free_slot(struct layer *l, int w, int h, uint32_t fmt, int *wait_fd) {
+static int take_slot(struct layer *l, int w, int h, uint32_t fmt, int *wait_fd, int exclude) {
     int idx = -1, pending = -1, fd = -1;
     *wait_fd = -1;
     g_alloc_failed = 0;
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < l->pool_n; i++) {
-        if (i == l->cur_slot || l->slots[i].busy) continue;
+        if (i == exclude || i == l->cur_slot || l->slots[i].busy) continue;
         const int rf = l->slots[i].release_fd;
         if (rf < 0 || fence_signalled(rf)) { idx = i; break; }
         if (pending < 0) pending = i;
     }
-    if (idx < 0) idx = pending;
+    if (idx < 0 && exclude == -1) idx = pending;
     if (idx >= 0) {
         fd = l->slots[idx].release_fd; l->slots[idx].release_fd = -1;
         l->slots[idx].generation++;
@@ -775,6 +802,10 @@ static int take_free_slot(struct layer *l, int w, int h, uint32_t fmt, int *wait
     return idx;
 }
 
+
+static int take_free_slot(struct layer *l, int w, int h, uint32_t fmt, int *wait_fd) {
+    return take_slot(l, w, h, fmt, wait_fd, -1);
+}
 
 int sc_layer_available(void) { return load_api() == 0; }
 
@@ -1017,10 +1048,11 @@ static void rollback_swap_sc(struct layer *l, ASurfaceControl *old, int was_show
 }
 
 static int present_slot_xform(struct layer *l, int idx, const int r[8], const struct droiddeck_color *color,
-                              int translucent, int transform) {
+                              int translucent, int transform, int acquire_fd) {
     struct slot *s = &l->slots[idx];
     ASurfaceTransaction *tx = api.txCreate();
     if (!tx) {
+        if (acquire_fd >= 0) close(acquire_fd);
         return -1;
     }
     const int was_shown = l->shown;
@@ -1029,7 +1061,7 @@ static int present_slot_xform(struct layer *l, int idx, const int r[8], const st
     const float hr_applied = l->hr_applied;
     ASurfaceControl *old = swap_sc_begin(l);
     if (old) api.setZOrder(tx, l->sc, l->z);
-    api.setBuffer(tx, l->sc, s->ahb, -1);
+    api.setBuffer(tx, l->sc, s->ahb, acquire_fd);
     if (api.setEnableBackPressure) api.setEnableBackPressure(tx, l->sc, true);
     api.setBufferTransparency(tx, l->sc,
                               translucent ? ASC_TRANSPARENCY_TRANSLUCENT : ASC_TRANSPARENCY_OPAQUE);
@@ -1060,7 +1092,7 @@ static int present_slot_xform(struct layer *l, int idx, const int r[8], const st
 
 static int present_slot(struct layer *l, int idx, const int r[8], const struct droiddeck_color *color,
                         int translucent) {
-    return present_slot_xform(l, idx, r, color, translucent, 0);
+    return present_slot_xform(l, idx, r, color, translucent, 0, -1);
 }
 
 static int present_t2_in_slot(struct layer *l, int t2_idx, const int r[8]) {
@@ -1123,9 +1155,52 @@ unsigned sc_layer_drops_take(void) {
     return n;
 }
 
+struct prediction { int slot, fd, made; };
+
+static struct prediction prepare_prediction(struct layer *l, AHardwareBuffer *real, int w, int h, int exclude, int *ready) {
+    static int64_t last;
+    static unsigned generated;
+    static int64_t elapsed;
+    const int64_t start = now_ns();
+    int fd = -1;
+    // Neither the layer's current image nor a slot awaiting its release fence is writable.
+    int out = take_slot(l, w, h, AHB_RGBA8, &fd, exclude);
+    if (out >= 0 && fd >= 0) { slot_keep_fence(&l->slots[out], fd); out = -1; }
+    if (start - last > 100000000LL) snapdragon_reset();
+    last = start;
+    vkp_snapdragon_route(1);
+    struct prediction p = {out, -1, 0};
+    p.made = snapdragon_frame(real, out >= 0 ? l->slots[out].ahb : NULL, ready, &p.fd);
+    if (p.made > 0) {
+        elapsed += now_ns() - start;
+        if (++generated == 1 || generated % 120 == 0)
+            droiddeck_log("framegen", "Snapdragon 2x: %u predictions submitted, mean CPU submission %.2f ms",
+                          generated, (double)elapsed / generated / 1e6);
+    }
+    g_predicting = p.made >= 0;
+    return p;
+}
+
+static void finish_prediction(struct layer *l, struct prediction p, const int r[8], const struct droiddeck_color *color) {
+    if (p.made > 0) {
+        g_group_index = 1;
+        g_group_frames = 2;
+        if (present_slot_xform(l, p.slot, r, color, 0, 0, p.fd) != 0) {
+            vkp_snapdragon_route(0);
+            p.made = 0;
+        }
+        g_group_frames = 1;
+        g_group_index = 0;
+    } else if (p.fd >= 0) {
+        close(p.fd);
+    }
+    g_predicting = 0;
+    vkp_snapdragon_shown(p.made);
+}
+
 int sc_layer_present_ahb(AHardwareBuffer *ahb, int w, int h, int acquire_fd, void *token, int scene_w, int scene_h,
                          const struct vkp_draw *draw,
-                         const struct droiddeck_color *color, uint32_t ahb_format) {
+                         const struct droiddeck_color *color, uint32_t ahb_format, int predict) {
     struct layer *l = layer_of(SC_LAYER_GAME);
     int r[8];
     queue_drop(l);
@@ -1151,7 +1226,6 @@ int sc_layer_present_ahb(AHardwareBuffer *ahb, int w, int h, int acquire_fd, voi
     const float hr_applied = l->hr_applied;
     ASurfaceControl *old = swap_sc_begin(l);
     if (old) api.setZOrder(tx, l->sc, l->z);
-    api.setBuffer(tx, l->sc, ahb, acquire_fd);
     if (api.setEnableBackPressure) api.setEnableBackPressure(tx, l->sc, true);
     api.setBufferTransparency(tx, l->sc, ASC_TRANSPARENCY_OPAQUE);
     if (!l->shown) api.setVisibility(tx, l->sc, ASC_VISIBILITY_SHOW);
@@ -1159,10 +1233,14 @@ int sc_layer_present_ahb(AHardwareBuffer *ahb, int w, int h, int acquire_fd, voi
     if (add_complete_on(tx, l, old ? old : l->sc, l->cur_slot,
                         l->cur_token == token ? NULL : l->cur_token, old ? 1 : 0) != 0) {
         api.txDelete(tx);
+        if (acquire_fd >= 0) close(acquire_fd);
         rollback_swap_sc(l, old, was_shown, ds_applied, md_applied, hr_applied);
         droiddeck_log("layer", "zero-copy: frame transition skipped because its release callback could not be allocated");
         return -1;
     }
+    struct prediction p = {0};
+    if (predict) p = prepare_prediction(l, ahb, w, h, l->pool_n, &acquire_fd);
+    api.setBuffer(tx, l->sc, ahb, acquire_fd);
     apply_geometry(tx, l, r);
     apply_frame_rate(tx, l);
     apply_colour(tx, l, color);
@@ -1174,6 +1252,7 @@ int sc_layer_present_ahb(AHardwareBuffer *ahb, int w, int h, int acquire_fd, voi
     l->cur_t2_in_slot = -1;
     pthread_mutex_unlock(&g_lock);
     l->cur_token = token;
+    if (predict) finish_prediction(l, p, r, color);
     if (!l->shown) { l->shown = 1; droiddeck_log("layer", "%s: layer shown", l->name); }
     if (!l->first_logged) l->first_logged = 1;
     vkp_signal_first_frame();
@@ -1184,8 +1263,23 @@ unavailable:
     return -1;
 }
 
+static int present_prediction(struct layer *l, int real, const int r[8], const struct droiddeck_color *color) {
+    struct slot *s = &l->slots[real];
+    int ready = -1;
+    struct prediction prediction = prepare_prediction(l, s->ahb, s->w, s->h, real, &ready);
+    int result = present_slot_xform(l, real, r, color, 0, 0, ready);
+    if (result) {
+        g_predicting = 0;
+        if (prediction.fd >= 0) close(prediction.fd);
+        vkp_snapdragon_route(0);
+    } else {
+        finish_prediction(l, prediction, r, color);
+    }
+    return result;
+}
+
 int sc_layer_present(struct vkp_image *src, int scene_w, int scene_h, const struct vkp_draw *draw,
-                     const struct droiddeck_color *color, const struct vkp_draw *over, int *over_shown) {
+                     const struct droiddeck_color *color, const struct vkp_draw *over, int *over_shown, int predict) {
     struct layer *l = layer_of(SC_LAYER_GAME);
     *over_shown = 0;
     queue_drop(l);
@@ -1220,7 +1314,7 @@ int sc_layer_present(struct vkp_image *src, int scene_w, int scene_h, const stru
         if (taken > 0) blits[1].dst = ol->slots[over_idx].img;
     }
     if (vkp_blit_images(blits, over_idx >= 0 ? 2 : 1) != 0) return -1;
-    if (present_slot(l, idx, r, color, 0) != 0) return -1;
+    if ((predict ? present_prediction(l, idx, r, color) : present_slot(l, idx, r, color, 0)) != 0) return -1;
     if (color && color->dataspace) droiddeck_color_frame_shown(color, DROIDDECK_HDR_LAYER_COPY, AHB_RGBA8);
     if (!l->first_logged) {
         l->first_logged = 1;
@@ -1233,7 +1327,7 @@ int sc_layer_present(struct vkp_image *src, int scene_w, int scene_h, const stru
     return 0;
 }
 
-int sc_layer_present_pass(const struct vkp_draw *draws, int n, int scene_w, int scene_h) {
+int sc_layer_present_pass(const struct vkp_draw *draws, int n, int scene_w, int scene_h, int predict) {
     struct layer *l = layer_of(SC_LAYER_GAME);
     int rw = 0, rh = 0, r[8];
     queue_drop(l);
@@ -1245,7 +1339,7 @@ int sc_layer_present_pass(const struct vkp_draw *draws, int n, int scene_w, int 
     int idx = take_free_slot(l, rw, rh, AHB_RGBA8, &wait_fd);
     if (idx < 0) { vkp_pass_abort(); log_drop(l); return g_alloc_failed ? -1 : 0; }
     if (vkp_pass_copy_to(l->slots[idx].img, wait_fd) != 0) return -1;
-    if (present_slot(l, idx, r, NULL, 0) != 0) return -1;
+    if ((predict ? present_prediction(l, idx, r, NULL) : present_slot(l, idx, r, NULL, 0)) != 0) return -1;
     if (!l->first_logged) {
         l->first_logged = 1;
         droiddeck_log("layer", "presenting %dx%d frames on their own SurfaceControl layer (%s pool, %d buffers); "
@@ -1758,7 +1852,7 @@ static int show_generated_t2(struct layer *l, const int *gen_idx, int m, int rea
     for (int k = 0; k < m; k++) {
         plan_output(k, m);
         if (gen_idx[k] >= 0 && gen_idx[k] < POOL_MAX &&
-            present_slot_xform(l, gen_idx[k], rr, NULL, 0, xform) == 0)
+            present_slot_xform(l, gen_idx[k], rr, NULL, 0, xform, -1) == 0)
             continue;
         vkp_framegen_pacer_abort();
         for (int j = k; j < m; j++)
@@ -1771,7 +1865,7 @@ static int show_generated_t2(struct layer *l, const int *gen_idx, int m, int rea
     vkp_framegen_queue_shown(m);
     if (use_rot) {
         plan_output(m, m);
-        if (present_slot_xform(l, real_rot_idx, rr, NULL, 0, xform) != 0) {
+        if (present_slot_xform(l, real_rot_idx, rr, NULL, 0, xform, -1) != 0) {
             vkp_framegen_pacer_abort();
             slots_idle(l, &real_rot_idx, 0, 1);
             g_group_index = 0;
@@ -2259,6 +2353,7 @@ void sc_layer_hide_overlay(void) {
 }
 
 void sc_layer_window_gone(void) {
+    vkp_snapdragon_route(0);
     queue_drop(layer_of(SC_LAYER_GAME));
     vkp_framegen_set_t2_callbacks(NULL);
     g_t2_callbacks_set = 0;

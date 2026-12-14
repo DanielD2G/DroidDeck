@@ -13,7 +13,7 @@
         <item>Seu controle aparece para a Steam como um controle do Steam Deck. Troque para um Steam Controller, DualShock 4, DualSense ou controle Xbox 360 nas configurações da sessão; vale a partir da próxima sessão.</item>
         <item>Segure Voltar no controle para abrir o menu Acesso rápido da Steam. A opção Segurar Voltar para atalhos do Steam precisa estar ativada nas configurações da sessão.</item>
         <item>Comportamento em segundo plano define o que acontece ao sair do app: Nativo prepara a Steam para dormir, Automático a pausa, Manual espera por Retomar, Nunca a mantém em execução.</item>
-        <item>Jogos da Steam usam o Limite de quadros da Steam no Acesso rápido. A tela muda para uma taxa de atualização que o limite divida igualmente, quando existe uma.</item>
+        <item>DroidDeck → Desempenho → Limite de quadros</item>
         <item>O Modo de baixa latência no menu da sessão envia a entrada do controle a 1000 Hz em vez de 250 Hz, com um pouco mais de CPU e bateria.</item>
         <item>Cada jogo tem seu próprio perfil com Proton, FEX, componentes e configurações de ambiente.</item>
         <item>O menu da sessão tem um botão de microfone para bate-papo por voz e um botão Suspender agora para congelar a sessão quando quiser.</item>
@@ -678,7 +678,7 @@
     <string name="driver_delete_in_use">Os arquivos dele são removidos. Ele está em uso, então o padrão assume.</string>
     <string name="drawer_page_display">Tela</string>
     <string name="drawer_frame_limit">Limite de quadros</string>
-    <string name="drawer_frame_limit_note">Limita este jogo. A tela muda para uma taxa de atualização que o limite divida por igual, quando houver; outros limites podem parecer irregulares. Jogos da Steam usam o Limite de quadros da Steam no menu de Acesso rápido.</string>
+    <string name="drawer_frame_limit_note">Limita este jogo. A tela muda para uma taxa de atualização que o limite divida por igual, quando houver; outros limites podem parecer irregulares.</string>
     <string name="drawer_bfi">Inserção de quadros pretos</string>
     <string name="drawer_bfi_note">Movimento mais nítido: cada quadro é seguido por uma atualização preta. Requer 100 Hz ou mais; o jogo roda na metade da taxa de atualização e fica mais escuro. Desligado com a geração de quadros.</string>
     <string name="drawer_page_effects">Efeitos</string>
@@ -811,13 +811,8 @@
     <string name="drawer_texture_sharpness_note">Um mip bias negativo: texturas mais nítidas, com um pouco de cintilação. O Automático acompanha o quanto a sessão é ampliada para a tela.</string>
     <string name="drawer_touch_auto">Automático (%1$s)</string>
     <string name="drawer_keyboard">Teclado</string>
-    <string name="drawer_latency">Latência</string>
     <string name="drawer_low_latency">Modo de baixa latência</string>
     <string name="drawer_low_latency_hint">Aumenta o uso de CPU e bateria</string>
-    <string name="drawer_low_latency_controller">Controle de baixa latência</string>
-    <string name="drawer_low_latency_controller_hint">O controle envia dados a 1000 Hz em vez de 250 Hz. Um pouco mais de CPU.</string>
-    <string name="drawer_low_latency_touch">Toque de baixa latência</string>
-    <string name="drawer_low_latency_touch_hint">Os toques ignoram o agrupamento de quadros; os controles de toque da Steam vão a 1000 Hz. Um pouco mais de CPU.</string>
     <string name="drawer_evdev_mouse">Canal de mouse bruto</string>
     <string name="drawer_relative_mouse">Mouse relativo</string>
     <string name="drawer_relative_mouse_auto">Automático</string>

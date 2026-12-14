@@ -13,7 +13,7 @@
         <item>O seu comando aparece para o Steam como um comando do Steam Deck. Mude para um Steam Controller, DualShock 4, DualSense ou comando Xbox 360 nas definições da sessão; aplica-se na sessão seguinte.</item>
         <item>Mantenha Voltar premido no comando para abrir o menu Acesso rápido do Steam. A opção Manter Voltar premido para atalhos do Steam tem de estar ativada nas definições da sessão.</item>
         <item>Comportamento em segundo plano define o que acontece quando sai da app: Nativo prepara o Steam para suspensão, Automático pausa-o, Manual espera por Retomar, Nunca mantém-no em execução.</item>
-        <item>Os jogos Steam usam o Limite de fotogramas do Steam no Acesso rápido. O ecrã muda para uma taxa de atualização que o limite divida por igual, quando existe uma.</item>
+        <item>DroidDeck → Desempenho → Limite de fotogramas</item>
         <item>O Modo de baixa latência no menu da sessão envia a entrada do comando a 1000 Hz em vez de 250 Hz, com um pouco mais de CPU e bateria.</item>
         <item>Cada jogo tem o seu próprio perfil com Proton, FEX, componentes e definições de ambiente.</item>
         <item>O menu da sessão tem um botão de microfone para conversa por voz e um botão Suspender agora para congelar a sessão quando quiser.</item>
@@ -678,7 +678,7 @@
     <string name="driver_delete_in_use">Os ficheiros são removidos. Como está em utilização, o padrão passa a ser utilizado.</string>
     <string name="drawer_page_display">Ecrã</string>
     <string name="drawer_frame_limit">Limite de fotogramas</string>
-    <string name="drawer_frame_limit_note">Limita este jogo. O ecrã muda para uma taxa de atualização que o limite divida de forma exata, quando existe; outros limites podem parecer irregulares. Os jogos Steam utilizam o Limite de fotogramas do Steam no Menu de acesso rápido.</string>
+    <string name="drawer_frame_limit_note">Limita este jogo. O ecrã muda para uma taxa de atualização que o limite divida de forma exata, quando existe; outros limites podem parecer irregulares.</string>
     <string name="drawer_bfi">Inserção de fotogramas pretos</string>
     <string name="drawer_bfi_note">Movimento mais nítido: cada fotograma é seguido de uma atualização preta. Requer 100 Hz ou mais; o jogo corre a metade da taxa de atualização e fica mais escuro. Desligado com a geração de fotogramas.</string>
     <string name="drawer_page_effects">Efeitos</string>
@@ -804,13 +804,8 @@
     <string name="drawer_texture_sharpness_note">Um desvio de mip negativo: texturas mais nítidas, algum cintilar. Automático acompanha o quanto a sessão é ampliada para o ecrã.</string>
     <string name="drawer_touch_auto">Automático (%1$s)</string>
     <string name="drawer_keyboard">Teclado</string>
-    <string name="drawer_latency">Latência</string>
     <string name="drawer_low_latency">Modo de baixa latência</string>
     <string name="drawer_low_latency_hint">Aumenta o consumo de CPU e de bateria</string>
-    <string name="drawer_low_latency_controller">Comando de baixa latência</string>
-    <string name="drawer_low_latency_controller_hint">O comando comunica a 1000 Hz em vez de 250 Hz. Um pouco mais de CPU.</string>
-    <string name="drawer_low_latency_touch">Toque de baixa latência</string>
-    <string name="drawer_low_latency_touch_hint">Os toques ignoram o agrupamento de fotogramas; os controlos táteis do Steam passam a 1000 Hz. Um pouco mais de CPU.</string>
     <string name="drawer_evdev_mouse">Canal de rato em bruto</string>
     <string name="drawer_relative_mouse">Rato relativo</string>
     <string name="drawer_relative_mouse_auto">Automático</string>

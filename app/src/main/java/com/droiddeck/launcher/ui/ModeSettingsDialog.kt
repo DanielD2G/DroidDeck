@@ -288,7 +288,7 @@ fun ModeSheetRows(s: ModeSettings, a: ModeSettingsActions, tab: String, extras: 
                     stringResource(R.string.display_avoid_notch_hint), checked = enabled, onChange = a.onAvoidNotch)
             }
             ToggleRow(host, "zero-copy", stringResource(R.string.display_zero_copy), null, checked = s.zeroCopy, onChange = a.onZeroCopy)
-            s.producerAcquireFences?.let { enabled ->
+            if (s.zeroCopy) s.producerAcquireFences?.let { enabled ->
                 ToggleRow(host, "producer-acquire-fences", stringResource(R.string.producer_acquire_fences),
                     stringResource(R.string.producer_acquire_fences_summary), checked = enabled,
                     onChange = a.onProducerAcquireFences)

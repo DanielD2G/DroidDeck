@@ -90,6 +90,9 @@ class QueuedFramesTest(unittest.TestCase):
         ran = subprocess.run([str(self.binary), case], capture_output=True, text=True, timeout=30)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
 
+    def test_native_cap_preserves_phase_and_predictions_never_overwrite_a_real_frame(self):
+        self.check('limit')
+
     def test_frames_leave_in_order_and_nothing_waits_for_the_gpu(self):
         self.check('order')
 

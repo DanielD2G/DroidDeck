@@ -63,3 +63,13 @@ git diff --cached --check
 git rev-parse refs/heads/performance-improvements
 git ls-remote --heads fork refs/heads/performance-improvements
 ```
+
+## Display timing and input
+
+The Steam session's frame limit is now local to DroidDeck. For the hardware
+probe, limits and a paired SurfaceFlinger capture, see the
+[Snapdragon 2× experiment](../tools/experiments/snapdragon/README.md).
+Low latency mode allows continuous stick and trigger reports into the shared
+controller ring every millisecond. Normal mode keeps the four-millisecond
+interval. Buttons and transitions back to rest are delivered immediately.
+Physical controller polling and the game's own input loop remain independent.

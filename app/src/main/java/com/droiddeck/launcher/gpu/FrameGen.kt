@@ -10,6 +10,7 @@ object FrameGen {
     const val ENGINE_DDFG = "ddfg"
     private const val LEGACY_ENGINE_WINFG = "winfg"
     const val ENGINE_LSFG = "lsfg"
+    const val ENGINE_SNAPDRAGON = "snapdragon"
     const val ENGINE_ZEROFG = "zerofg"
 
     private const val DDFG_PERF_PRESET = 3
@@ -42,6 +43,7 @@ object FrameGen {
             .let { if (it == LEGACY_ENGINE_WINFG) ENGINE_DDFG else it ?: ENGINE_OFF }
         val target = prefs.getInt(gamePrefix + "target", 0)
         val npu = prefs.getBoolean(gamePrefix + "npu", false)
+        if (engine == ENGINE_SNAPDRAGON) return Mode(engine, npu = npu)
         if (engine == ENGINE_LSFG && target in ADAPTIVE_TARGETS) return Mode(engine, target = target, npu = npu)
         return Mode(engine, prefs.getInt(gamePrefix + "multiplier", 2).coerceIn(2, 4), npu = npu)
     }
@@ -91,6 +93,7 @@ object FrameGen {
     fun label(context: Context): String = label(context, mode(context))
 
     fun label(context: Context, mode: Mode): String = when {
+        mode.engine == ENGINE_SNAPDRAGON -> context.getString(R.string.frame_gen_snapdragon)
         mode.engine == ENGINE_DDFG -> context.getString(R.string.frame_gen_ddfg, mode.multiplier)
         mode.engine == ENGINE_LSFG && mode.target > 0 ->
             context.getString(R.string.frame_gen_lsfg_adaptive, mode.target) + npuTag(mode)
@@ -147,6 +150,15 @@ object FrameGen {
                 WaylandCompositor.nativeSetDdFgTuning(DDFG_MODEL, DDFG_PERF_PRESET)
                 WaylandCompositor.nativeSetFrameGenTuning(FLOW_SCALE_DDFG, refreshHz)
                 WaylandCompositor.nativeSetFrameGenArmed(true, mode.multiplier, 0)
+            }
+            ENGINE_SNAPDRAGON -> {
+                if (!WaylandCompositor.nativeSnapdragonSupported()) {
+                    WaylandCompositor.nativeSetFrameGenArmed(false, 0, 0)
+                    return context.getString(R.string.snapdragon_unavailable)
+                }
+                WaylandCompositor.nativeSetFrameGenEngine(WaylandCompositor.FG_ENGINE_SNAPDRAGON)
+                WaylandCompositor.nativeSetFrameGenTuning(1f, refreshHz)
+                WaylandCompositor.nativeSetFrameGenArmed(true, 2, 0)
             }
             ENGINE_ZEROFG -> {
                 WaylandCompositor.nativeSetFrameGenEngine(WaylandCompositor.FG_ENGINE_ZEROFG)

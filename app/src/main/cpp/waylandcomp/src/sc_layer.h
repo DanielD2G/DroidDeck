@@ -26,9 +26,9 @@ void sc_layer_hdr_symbols(char *out, size_t size);
 
 
 int sc_layer_present(struct vkp_image *src, int scene_w, int scene_h, const struct vkp_draw *draw,
-                     const struct droiddeck_color *color, const struct vkp_draw *over, int *over_shown);
+                     const struct droiddeck_color *color, const struct vkp_draw *over, int *over_shown, int predict);
 
-int sc_layer_present_pass(const struct vkp_draw *draws, int n, int scene_w, int scene_h);
+int sc_layer_present_pass(const struct vkp_draw *draws, int n, int scene_w, int scene_h, int predict);
 int sc_layer_present_generated(const struct vkp_draw *draws, int n_draws, const struct vkp_hdr_frame *hf,
                                int scene_w, int scene_h, int composed, const struct droiddeck_color *color);
 
@@ -36,7 +36,7 @@ int sc_layer_present_hdr_scene(const struct vkp_draw *draws, int n, const struct
                                int scene_w, int scene_h, const struct droiddeck_color *color);
 
 int sc_layer_present_ahb(AHardwareBuffer *ahb, int w, int h, int acquire_fd, void *token,
-                         int scene_w, int scene_h, const struct vkp_draw *draw, const struct droiddeck_color *color, uint32_t ahb_format);
+                         int scene_w, int scene_h, const struct vkp_draw *draw, const struct droiddeck_color *color, uint32_t ahb_format, int predict);
 
 void sc_layer_set_frame_rate(float fps);
 

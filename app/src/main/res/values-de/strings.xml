@@ -13,7 +13,7 @@
         <item>Dein Controller erscheint in Steam als Steam-Deck-Controller. Stelle ihn in den Sitzungseinstellungen auf Steam Controller, DualShock 4, DualSense oder Xbox 360 um; das gilt ab der nächsten Sitzung.</item>
         <item>Halte Zurück auf deinem Controller gedrückt, um das Schnellzugriffsmenü von Steam zu öffnen. Zurück halten für Steam-Kürzel muss in den Sitzungseinstellungen aktiviert sein.</item>
         <item>Verhalten im Hintergrund legt fest, was beim Verlassen der App passiert: Nativ bereitet Steam auf den Ruhezustand vor, Auto pausiert es, Manuell wartet auf Fortsetzen, Nie lässt es weiterlaufen.</item>
-        <item>Steam-Spiele nutzen das Frame Limit von Steam im Schnellzugriff. Das Display wechselt auf eine Bildwiederholrate, durch die sich das Limit teilen lässt, sofern es eine gibt.</item>
+        <item>DroidDeck → Leistung → Bildratenlimit</item>
         <item>Modus mit geringer Latenz im Sitzungsmenü sendet Controller-Eingaben mit 1000 Hz statt 250 Hz, auf Kosten von etwas mehr CPU-Last und Akkuverbrauch.</item>
         <item>Jedes Spiel hat ein eigenes Profil mit Proton, FEX, Komponenten und Umgebungseinstellungen.</item>
         <item>Das Sitzungsmenü hat einen Mikrofonschalter für den Sprachchat und eine Schaltfläche Jetzt anhalten, mit der du die Sitzung nach Bedarf einfrierst.</item>
@@ -676,7 +676,7 @@
     <string name="driver_delete_in_use">Seine Dateien werden entfernt. Er ist in Verwendung, daher übernimmt der Standard.</string>
     <string name="drawer_page_display">Anzeige</string>
     <string name="drawer_frame_limit">Bildratenlimit</string>
-    <string name="drawer_frame_limit_note">Begrenzt dieses Spiel. Der Bildschirm wechselt zu einer Bildwiederholrate, die durch das Limit glatt teilbar ist, sofern vorhanden; andere Limits können ungleichmäßig wirken. Steam-Spiele nutzen das Bildratenlimit von Steam im Schnellzugriffsmenü.</string>
+    <string name="drawer_frame_limit_note">Begrenzt dieses Spiel. Der Bildschirm wechselt zu einer Bildwiederholrate, die durch das Limit glatt teilbar ist, sofern vorhanden; andere Limits können ungleichmäßig wirken.</string>
     <string name="drawer_bfi">Schwarzbild-Einfügung</string>
     <string name="drawer_bfi_note">Schärfere Bewegung: Auf jedes Bild folgt ein schwarzer Refresh. Braucht 100 Hz oder mehr; das Spiel läuft mit halber Bildwiederholrate und wirkt dunkler. Aus, solange Frame Generation läuft.</string>
     <string name="drawer_page_effects">Effekte</string>
@@ -802,13 +802,8 @@
     <string name="drawer_texture_sharpness_note">Ein negativer Mip-Bias: schärfere Texturen, etwas Flimmern. Auto richtet sich danach, wie stark die Sitzung auf den Bildschirm vergrößert wird.</string>
     <string name="drawer_touch_auto">Auto (%1$s)</string>
     <string name="drawer_keyboard">Tastatur</string>
-    <string name="drawer_latency">Latenz</string>
     <string name="drawer_low_latency">Modus mit geringer Latenz</string>
     <string name="drawer_low_latency_hint">Erhöht CPU- und Akkuverbrauch</string>
-    <string name="drawer_low_latency_controller">Controller mit geringer Latenz</string>
-    <string name="drawer_low_latency_controller_hint">Der Controller meldet mit 1000 Hz statt 250 Hz. Die CPU-Last ist etwas höher.</string>
-    <string name="drawer_low_latency_touch">Touch mit geringer Latenz</string>
-    <string name="drawer_low_latency_touch_hint">Touch überspringt das Zusammenfassen von Frames, Steam-Touch meldet mit 1000 Hz. Die CPU-Last ist etwas höher.</string>
     <string name="drawer_evdev_mouse">Roher Mauskanal</string>
     <string name="drawer_relative_mouse">Relative Maus</string>
     <string name="drawer_relative_mouse_auto">Automatisch</string>

@@ -85,6 +85,8 @@ int present_quarantined(void) { return vkp_completion_unknown(); }
 #include <time.h>
 int test_clock(clockid_t id, struct timespec *t);
 #define clock_gettime test_clock
+volatile int g_fps_limit;
+#include <assert.h>
 #include "sc_layer.c"
 
 ASurfaceTransaction *display_begin(void);
@@ -224,6 +226,37 @@ void layer_setup(void) {
         l->slots[i].fmt = AHB_RGBA8;
     }
 }
+void layer_check_limit(void) {
+    const int64_t p = 8333333;
+    g_fps_limit = 30;
+    for (int i = 0; i < 600; ++i) {
+        int64_t tick = 1000000000LL + i * p * 4;
+        int64_t earliest = tick - (i % 3 == 1 ? p : 0);
+        assert(cadence_target(tick + i % 7 * 1000000LL, earliest, p) == tick);
+        assert(g_cadence_gap_ns == p * 4);
+    }
+    g_predicting = 1;
+    int64_t base = g_cadence_target_ns + 4 * p;
+    for (int i = 0; i < 200; ++i) {
+        int64_t tick = base + 4 * i * p;
+        const int64_t jitter = i % 2 ? p : 0;
+        int64_t aim = cadence_target(tick + jitter, tick + jitter, p + i % 2);
+        assert(llabs(aim - tick - p) < 10);
+    }
+    g_predicting = 0;
+    int64_t late = g_cadence_target_ns + 7 * p;
+    assert(cadence_target(late, late, p) == late);
+    g_fps_limit = 60;
+    assert(cadence_target(late + p, late + p, p) == late + p);
+    assert(g_cadence_gap_ns == 2 * p);
+    struct layer *l = layer_of(SC_LAYER_GAME);
+    int fd = -1;
+    int chosen = take_slot(l, 64, 64, AHB_RGBA8, &fd, 0);
+    assert(chosen > 0 && fd == -1);
+    for (int i = 1; i < l->pool_n; ++i) l->slots[i].busy = 1;
+    assert(take_slot(l, 64, 64, AHB_RGBA8, &fd, 0) == -1);
+}
+
 int layer_pool(void) { return layer_of(SC_LAYER_GAME)->pool_n; }
 void layer_blittable(int yes) {
     for (int i = 0; i < POOL_MAX; i++) test_blittable(layer_of(SC_LAYER_GAME)->slots[i].img, yes);
@@ -671,6 +704,10 @@ void vkp_effects_forget_image(VkImage i) {}
 const void *vkp_framegen_device_features(VkInstance i, PFN_vkGetInstanceProcAddr p, VkPhysicalDevice d) { return NULL; }
 void vkp_framegen_device_ready(VkDevice d, VkQueue q, uint32_t f, int e) {}
 void vkp_framegen_device_lost(void) {}
+void vkp_snapdragon_route(int enabled) {}
+void vkp_snapdragon_shown(int generated) {}
+void snapdragon_reset(void) {}
+int snapdragon_frame(AHardwareBuffer *real, AHardwareBuffer *next, int *ready, int *extra) { return 0; }
 int vkp_framegen_active(void) { return 1; }
 int vkp_framegen_lsfg_npu(void) { return 1; }
 void vkp_framegen_set_layer_timing(int layer) {}
@@ -1123,7 +1160,9 @@ int main(int argc, char **argv) {
     engine_on = 1;
     pending_img = 0;
     refresh();
-    if (!strcmp(name, "order")) order(1);
+    extern void layer_check_limit(void);
+    if (!strcmp(name, "limit")) layer_check_limit();
+    else if (!strcmp(name, "order")) order(1);
     else if (!strcmp(name, "slow-gpu")) order(0);
     else if (!strcmp(name, "mixed")) mixed();
     else if (!strcmp(name, "stopped")) stopped();

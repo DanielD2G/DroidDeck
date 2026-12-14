@@ -13,7 +13,7 @@
         <item>Kontrolermu terlihat oleh Steam sebagai kontroler Steam Deck. Ubah menjadi pad Steam Controller, DualShock 4, DualSense, atau Xbox 360 di pengaturan sesi; perubahan berlaku pada sesi berikutnya.</item>
         <item>Tahan Kembali di kontrolermu untuk membuka menu Akses cepat Steam. Tahan Kembali untuk pintasan Steam harus aktif di pengaturan sesi.</item>
         <item>Perilaku latar belakang menentukan apa yang terjadi saat kamu meninggalkan aplikasi: Native menyiapkan Steam untuk tidur, Otomatis menjedanya, Manual menunggu Lanjutkan, Tidak pernah membiarkannya tetap berjalan.</item>
-        <item>Gim Steam memakai Batas frame Steam di Akses cepat. Layar beralih ke refresh rate yang dapat dibagi rata oleh batas tersebut jika ada.</item>
+        <item>DroidDeck → Performa → Batas frame</item>
         <item>Mode latensi rendah di menu sesi mengirim input kontroler pada 1000 Hz, bukan 250 Hz, dengan sedikit tambahan penggunaan CPU dan baterai.</item>
         <item>Setiap gim punya profilnya sendiri dengan Proton, FEX, komponen, dan pengaturan lingkungan.</item>
         <item>Menu sesi memiliki tombol mikrofon untuk obrolan suara dan tombol Jeda sekarang untuk membekukan sesi sesuai permintaan.</item>
@@ -674,7 +674,7 @@
     <string name="driver_delete_in_use">Filenya dihapus. Driver ini sedang digunakan, jadi default akan mengambil alih.</string>
     <string name="drawer_page_display">Tampilan</string>
     <string name="drawer_frame_limit">Batas frame</string>
-    <string name="drawer_frame_limit_note">Membatasi gim ini. Layar beralih ke refresh rate yang habis dibagi batas tersebut jika ada; batas lain bisa terlihat tidak rata. Gim Steam menggunakan Frame Limit milik Steam di menu Quick Access.</string>
+    <string name="drawer_frame_limit_note">Membatasi gim ini. Layar beralih ke refresh rate yang habis dibagi batas tersebut jika ada; batas lain bisa terlihat tidak rata.</string>
     <string name="drawer_bfi">Penyisipan bingkai hitam</string>
     <string name="drawer_bfi_note">Gerakan lebih tajam: setiap bingkai diikuti refresh hitam. Butuh 100 Hz atau lebih; game berjalan di setengah refresh rate dan terlihat lebih gelap. Mati saat pembuatan bingkai aktif.</string>
     <string name="drawer_page_effects">Efek</string>
@@ -800,13 +800,8 @@
     <string name="drawer_texture_sharpness_note">Bias mip negatif: tekstur lebih tajam, sedikit kilauan. Otomatis menyesuaikan seberapa besar sesi diperbesar ke layar.</string>
     <string name="drawer_touch_auto">Otomatis (%1$s)</string>
     <string name="drawer_keyboard">Keyboard</string>
-    <string name="drawer_latency">Latensi</string>
     <string name="drawer_low_latency">Mode latensi rendah</string>
     <string name="drawer_low_latency_hint">Meningkatkan penggunaan CPU dan baterai</string>
-    <string name="drawer_low_latency_controller">Pengontrol latensi rendah</string>
-    <string name="drawer_low_latency_controller_hint">Pengontrol melapor pada 1000 Hz, bukan 250 Hz. Sedikit lebih banyak CPU.</string>
-    <string name="drawer_low_latency_touch">Sentuh latensi rendah</string>
-    <string name="drawer_low_latency_touch_hint">Sentuhan melewati pengelompokan frame, jadi kontrol sentuh Steam berjalan pada 1000 Hz. Sedikit lebih banyak CPU.</string>
     <string name="drawer_evdev_mouse">Kanal mouse mentah</string>
     <string name="drawer_relative_mouse">Mouse relatif</string>
     <string name="drawer_relative_mouse_auto">Otomatis</string>

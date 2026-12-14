@@ -915,11 +915,6 @@ internal fun ReadinessCard(
 }
 
 @Composable
-private fun FrameGenMenu(s: FrontEndState, a: FrontEndActions, host: MenuHost) {
-    FrameGenMenu(s.frameGen, s.lossless, a.onFrameGenPick, legacyButtons = true)
-}
-
-@Composable
 internal fun LaunchSettings(s: FrontEndState, a: FrontEndActions, host: MenuHost, game: com.droiddeck.launcher.frontend.Library.SteamGame? = null, hopRail: String = "games") {
     val columns = if (LocalNarrowPane.current) 2 else 3
     val controller = a.controller
@@ -979,7 +974,6 @@ internal fun LaunchSettings(s: FrontEndState, a: FrontEndActions, host: MenuHost
                     gameFrameGenOverride = true
                 }
             },
-            legacyButtons = true,
             gameProfileId = frameGenProfileKey,
             hasGameOverride = gameFrameGenOverride,
             onResetGame = {

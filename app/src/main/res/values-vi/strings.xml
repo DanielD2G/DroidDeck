@@ -13,7 +13,7 @@
         <item>Tay cầm của bạn hiện với Steam như tay cầm Steam Deck. Hãy chuyển sang tay cầm Steam Controller, DualShock 4, DualSense hoặc Xbox 360 trong cài đặt phiên; thay đổi áp dụng từ phiên sau.</item>
         <item>Giữ Quay lại trên tay cầm để mở menu Truy cập nhanh của Steam. Phải bật "Giữ Quay lại cho phím tắt Steam" trong cài đặt phiên.</item>
         <item>Hành vi khi ở nền quyết định điều gì xảy ra khi bạn rời ứng dụng: Gốc chuẩn bị Steam để ngủ, Tự động tạm dừng nó, Thủ công chờ Tiếp tục, Không bao giờ giữ nó luôn chạy.</item>
-        <item>Game Steam dùng Giới hạn khung hình của Steam trong Truy cập nhanh. Màn hình chuyển sang tần số quét mà mức giới hạn chia hết khi có.</item>
+        <item>DroidDeck → Hiệu năng → Giới hạn khung hình</item>
         <item>Chế độ độ trễ thấp trong menu phiên gửi đầu vào tay cầm ở 1000 Hz thay vì 250 Hz, đổi lại tốn thêm một chút CPU và pin.</item>
         <item>Mỗi game có hồ sơ riêng với Proton, FEX, các thành phần và cài đặt môi trường.</item>
         <item>Menu phiên có nút bật/tắt micro cho chat thoại và nút Tạm dừng ngay để đóng băng phiên khi cần.</item>
@@ -674,7 +674,7 @@
     <string name="driver_delete_in_use">Các tệp của nó bị xóa. Nó đang được dùng, nên mặc định sẽ thay thế.</string>
     <string name="drawer_page_display">Hiển thị</string>
     <string name="drawer_frame_limit">Giới hạn khung hình</string>
-    <string name="drawer_frame_limit_note">Giới hạn game này. Màn hình chuyển sang tần số quét chia hết cho mức giới hạn nếu có; các mức khác có thể trông không đều. Game Steam dùng Frame Limit của Steam trong menu Quick Access.</string>
+    <string name="drawer_frame_limit_note">Giới hạn game này. Màn hình chuyển sang tần số quét chia hết cho mức giới hạn nếu có; các mức khác có thể trông không đều.</string>
     <string name="drawer_bfi">Chèn khung hình đen</string>
     <string name="drawer_bfi_note">Chuyển động sắc nét hơn: mỗi khung hình được theo sau bởi một lần làm mới màu đen. Cần 100 Hz trở lên; trò chơi chạy ở một nửa tần số quét và trông tối hơn. Tắt khi bật tạo khung hình.</string>
     <string name="drawer_page_effects">Hiệu ứng</string>
@@ -800,13 +800,8 @@
     <string name="drawer_texture_sharpness_note">Một độ lệch mip âm: texture sắc nét hơn, có thể nhấp nháy nhẹ. Tự động khớp với mức phiên được phóng to so với màn hình.</string>
     <string name="drawer_touch_auto">Tự động (%1$s)</string>
     <string name="drawer_keyboard">Bàn phím</string>
-    <string name="drawer_latency">Độ trễ</string>
     <string name="drawer_low_latency">Chế độ độ trễ thấp</string>
     <string name="drawer_low_latency_hint">Tăng mức dùng CPU và pin</string>
-    <string name="drawer_low_latency_controller">Tay cầm độ trễ thấp</string>
-    <string name="drawer_low_latency_controller_hint">Tay cầm báo cáo ở 1000 Hz thay vì 250 Hz. Tốn thêm một chút CPU.</string>
-    <string name="drawer_low_latency_touch">Cảm ứng độ trễ thấp</string>
-    <string name="drawer_low_latency_touch_hint">Cảm ứng bỏ qua việc gộp khung hình, nên điều khiển cảm ứng của Steam chạy ở 1000 Hz. Tốn thêm một chút CPU.</string>
     <string name="drawer_evdev_mouse">Kênh chuột thô</string>
     <string name="drawer_relative_mouse">Chuột tương đối</string>
     <string name="drawer_relative_mouse_auto">Tự động</string>
