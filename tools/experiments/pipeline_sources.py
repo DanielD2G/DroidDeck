@@ -10,6 +10,23 @@ from uuid import uuid4
 import pipeline_capture
 import pipeline_profile
 
+DRIVER = """
+import hashlib,json,os,sys
+from pathlib import Path
+manifest=Path(sys.argv[1])
+library=(manifest.parent/json.loads(manifest.read_text())['ICD']['library_path']).resolve(strict=True)
+st=library.stat()
+if len(sys.argv)>2:
+    maps=Path('/proc',sys.argv[2],'maps').read_text().splitlines()
+    def matches(line):
+        _,perms,_,device,inode,*_=line.split(None,5)
+        major,minor=map(lambda x:int(x,16),device.split(':'))
+        return 'x' in perms and int(inode)==st.st_ino and os.makedev(major,minor)==st.st_dev
+    if not any(map(matches,maps)):
+        raise RuntimeError('requested ICD library not mapped in game')
+print(json.dumps(dict(manifest=str(manifest),library=str(library),sha256=hashlib.sha256(library.read_bytes()).hexdigest())))
+"""
+
 SNAPSHOT = """
 from pathlib import Path
 import json,sys
@@ -114,26 +131,34 @@ def run(device, args, steps, dest, cfg):
     env = device("env", "list")
     if env["pending"] or env["pendingOverrides"]:
         raise ValueError("pending session overrides")
+    driver = getattr(args, "driver", None)
+    overrides = []
+    if driver is not None:
+        if not args.close or not re.fullmatch(r"/[a-zA-Z0-9_./+-]+[.]json", driver):
+            raise ValueError("pass --close with an absolute guest ICD manifest")
+        requested = device.native(DRIVER, driver)
+        overrides = [f"{key}={driver}" for key in ("DD_VK_DRIVER", "VK_DRIVER_FILES", "VK_ICD_FILENAMES")]
     if args.deep:
         (dest / "paths.json").write_text(json.dumps([base, queue]))
         device.native("import sys,os;os.mkdir(sys.argv[1],0o700);print('true')", base)
-        pending = device(
-            "env",
-            "set",
+        overrides += [
             "MESA_GPU_TRACES=print_csv",
             f"MESA_GPU_TRACEFILE={base}/%p-%i.csv",
             "TU_GPU_TRACEPOINT=cmd_buffer,render_pass,compute,compute_indirect,clear_blit",
             f"VKD3D_QUEUE_PROFILE=C:/{token}.json",
             "VKD3D_QUEUE_PROFILE_ABSOLUTE=1",
-        )
+        ]
+    if overrides:
+        pending = device("env", "set", *overrides)
     try:
         device("start", "steam", "--wait", "--timeout", "120")
     except Exception:
-        if args.deep and device("state")["session"]["phase"] == "IDLE":
+        if overrides and device("state")["session"]["phase"] == "IDLE":
             current = device("env", "list")
             if current["pending"] == pending["pending"] and not current["pendingOverrides"]:
                 device("env", "clear", "next")
-                device.native(CLEAN, base, queue)
+                if args.deep:
+                    device.native(CLEAN, base, queue)
         raise
     sid = device("state")["session"]["id"]
     target = str(args.app)
@@ -143,6 +168,10 @@ def run(device, args, steps, dest, cfg):
         if identity["app"] != args.app or identity["sessionId"] != sid:
             raise ValueError("focus changed")
         return identity
+
+    def owns_focus():
+        session = device("state")["session"]
+        return session["id"] == sid and session["focus"]["focusedApp"] == args.app
 
     engine = None
 
@@ -167,6 +196,10 @@ def run(device, args, steps, dest, cfg):
         for step in steps:
             device(*step)
         identity = check()
+        if driver is not None:
+            if requested != device.native(DRIVER, driver, str(identity["pid"])):
+                raise ValueError("driver changed after launch")
+            (dest / "driver.json").write_text(json.dumps(requested))
         if args.deep:
 
             def snapshot():
@@ -183,17 +216,15 @@ def run(device, args, steps, dest, cfg):
             (dest / "offsets.json").write_text(json.dumps([before, after]))
         captured = True
     finally:
-        if engine and engine != "Off":
-            check()
+        # A crash dialog can belong to the same Steam app without a fullscreen game window.
+        if engine and engine != "Off" and owns_focus():
             (dest / "restored.json").write_text(json.dumps(set_engine(engine)))
-        if args.close:
-            state = device("state")["session"]
-            if state["id"] == sid and state["focus"]["focusedApp"] == args.app:
-                if not device("quit", target)["remaining"]:
-                    device("stop")
-                    device("wait", "idle", "--timeout", "60")
-                    if args.deep and not captured:
-                        device.native(CLEAN, base, queue)
+        if args.close and owns_focus():
+            if not device("quit", target)["remaining"]:
+                device("stop")
+                device("wait", "idle", "--timeout", "60")
+                if args.deep and not captured:
+                    device.native(CLEAN, base, queue)
     sidecars = {}
     if args.deep:
         if device("state")["session"]["phase"] != "IDLE":

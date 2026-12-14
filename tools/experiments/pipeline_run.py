@@ -193,6 +193,8 @@ def report(folder, out, turnip=None, queue=None, clock=None):
             clock, _ = pipeline_profile.clocks(rows)
         args.extend(["--queue", queue, "--queue-to-boot-ns", str(clock)])
     data = json.loads(subprocess.check_output(args))
+    if (folder.parent / "driver.json").is_file():
+        data["sessionDriver"] = pipeline_profile.read(folder.parent / "driver.json")
     if (folder.parent / "engine.json").is_file():
         data["temporaryEngine"] = pipeline_profile.read(folder.parent / "engine.json")
     if (folder.parent / "paths.json").is_file() and not turnip:
@@ -221,6 +223,7 @@ def main():
     launch.add_argument("app", type=int)
     launch.add_argument("--deep", action="store_true")
     launch.add_argument("--close", action="store_true")
+    launch.add_argument("--driver", help="guest ICD manifest for this session only, requires --close")
     attach = actions.add_parser("capture", help="attach to an already focused game")
     vulkan = actions.add_parser("vulkan", help="headless GPU replay of a local GFXReconstruct trace")
     vulkan.add_argument("trace", type=Path)

@@ -129,7 +129,16 @@ def buffers(lines, *, sysmem=False, grids=False, indirect=False, count_units=Fal
             if active[0] == "blit_image":
                 current.blit_end = timestamp
             if on_region is not None:
-                on_region(start, timestamp, *active)
+                kind, label = active
+                if kind == "render_pass":
+                    count = end.get("drawCount", "")
+                    bucket = "unknown"
+                    if count.isdecimal():
+                        draws = int(count)
+                        low = 1 << (draws.bit_length() - 1) if draws else 0
+                        bucket = str(draws) if draws < 2 else f"{low}-{2 * low - 1}"
+                    label = (*label, "draws=" + bucket)
+                on_region(start, timestamp, kind, label)
             current.dispatches[active] += 1
             current.durations[active] += timestamp - start
             if grids and active[0] == "compute":

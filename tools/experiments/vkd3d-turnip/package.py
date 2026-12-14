@@ -27,7 +27,7 @@ def build(source, vkd3d, results, dest, *, trial=None):
     )
     if trial == "lrz":
         modes = ["control", "lrz"]
-    elif trial == "rows":
+    elif trial in ("rows", "vertex"):
         modes = ["square-params", trial]
     elif trial == "branches":
         modes = ["square-params", "common", "loop-schedule"]
@@ -79,7 +79,7 @@ def build(source, vkd3d, results, dest, *, trial=None):
 if __name__ == "__main__":
     source, vk, results, dest = sys.argv[1:]
     trials = ("--lrz", "--select", "--tile", "--paired", "--hoist", "--fragment", "--coarse", "--subgroup",
-              "--record", "--lanes", "--wave-div", "--shared3", "--wave-shared", "--draws", "--occupancy", "--square", "--square-params", "--instance", "--invocations", "--texture", "--branches", "--rows")
+              "--record", "--lanes", "--wave-div", "--shared3", "--wave-shared", "--draws", "--occupancy", "--square", "--square-params", "--instance", "--invocations", "--texture", "--branches", "--rows", "--vertex")
     build(
         Path(source),
         None if vk == "--strided" or vk in trials else Path(vk),

@@ -39,6 +39,11 @@ tools/droiddeck-profile run 2215430 --deep --close --real-frames --scene-check \
   --period-ns 1000000 --seconds 7 --cntfrq 19200000 --fps 30
 ```
 
+- `--driver /root/.cache/bench/icd.json` selects an installed guest Vulkan ICD for this
+  launch only. Use a trusted Linux manifest with an explicit library path and `--close`.
+  Before measuring, the profiler checks the library device and inode against executable
+  mappings in the focused game process and saves the path and SHA-256 in `driver.json`.
+  This verifies presence in the process. It does not prove which device a multi-ICD game uses.
 - `--real-frames` temporarily disables the DroidDeck frame generation engine and restores its
   previous value on exit while the session still belongs to that game. Check in-game scaling,
   dynamic resolution and interpolation separately. `--fps` specifies a measurement target.
@@ -51,6 +56,9 @@ tools/droiddeck-profile run 2215430 --deep --close --real-frames --scene-check \
 - `--deep` needs `--close` to bound CSV and JSON growth. It requests one-session Turnip CSV
   and absolute VKD3D host events, snapshots file offsets around the measurement and extracts
   complete records. This assumes the Steam compatdata C drive in the default guest library.
+  In the generated report, render-pass keys include the draw count range (zero, one,
+  then powers of two) to separate passes with the same attachment layout. An absent
+  draw count has its own group. Reprocess both sides when comparing older traces.
   Turnip needs the indicated tracepoints and compute shader hashes. Other drivers and APIs
   may omit either source. Enabling deep tracing can add substantial overhead and consume
   hundreds of MB. Use it to locate work. Establish performance in separate light controls.

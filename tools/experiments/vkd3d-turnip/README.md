@@ -1268,3 +1268,20 @@ clock transitions or unknown frequencies. Compare medians for the same
 mask, width and frequency with at least six samples per driver. Integer
 test data allows exact comparisons. Real game measurements are separate
 because the shader also does floating-point lighting and other work.
+
+### A8xx vertex register pressure
+
+Build from DD-Turnip 1.5.0 with `rebuild.sh --vertex SOURCE NEW_DIRECTORY`.
+The two outputs are `square-params` and `vertex`. The candidate tries another
+pre-allocation schedule for large, non-looping vertex shaders limited to
+at most twelve waves. It prioritizes live range reduction and ready consumers
+after the preamble. The original binning program must match byte-for-byte by
+digest. The second compilation adds cold-cache cost even when rejected.
+
+Use two private Linux guest ICD manifests, precompile the same pipeline
+cache for each and supply the chosen manifest to `droiddeck-profile run`
+with `--driver /absolute/guest/icd.json --close --real-frames --scene-check`.
+See [the capture procedure](../pipeline.md). Compare the recorded driver
+hash against the installed library. Keep the save, resolution, clock
+range and capture settings constant. Inspect per-pass timings separately
+from presentation rate and repeat with the order reversed before promoting.

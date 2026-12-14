@@ -60,6 +60,23 @@ class DetailTest(unittest.TestCase):
         self.assertEqual(2, r["regions"]["A"]["mean"])
         self.assertEqual(3, r["regions"]["B"]["mean"])
 
+    def test_render_region_draw_buckets_preserve_totals(self):
+        lines = ["1,0,0,start_cmd_buffer,ctx=1, simultaneousUse=0"]
+        for i, draws in enumerate(["0", "1", "4", "153", "155", "256", ""]):
+            lines.extend(
+                [
+                    f"1,0,{2 * i},start_render_pass,width=1920",
+                    f"1,0,{2 * i + 1},end_render_pass,drawCount={draws}",
+                ]
+            )
+        lines.append("1,0,15,end_cmd_buffer,")
+        groups = []
+        frames = turnip_pacing.buffers(lines, on_region=lambda a, b, k, v: groups.append(v[-1]))
+        self.assertEqual(
+            groups, ["draws=" + v for v in ("0", "1", "4-7", "128-255", "128-255", "256-511", "unknown")]
+        )
+        self.assertEqual(frames[1][0].dispatches, turnip_pacing.buffers(lines)[1][0].dispatches)
+
     def test_reordered_commands_keep_their_regions(self):
         def lines(n, t, k):
             return [
@@ -204,6 +221,81 @@ class DetailTest(unittest.TestCase):
             self.assertEqual(
                 not changed, any(c.args == ("env", "clear", "next") for c in device.call_args_list)
             )
+
+    def test_session_driver(self):
+        path = "/root/.cache/bench/icd.json"
+        args = SimpleNamespace(app=3, close=True, deep=False, driver=path, real_frames=False)
+        session = {"id": 7, "focus": {"focusedApp": 3}}
+        idle = {"session": {"phase": "IDLE"}}
+        state = iter([idle, {"session": session}, {"session": session}, {"session": session}])
+
+        def respond(*cmd):
+            if cmd[0] == "state":
+                return next(state)
+            if cmd == ("env", "list"):
+                return {"pending": [], "pendingOverrides": []}
+            if cmd[0] == "focus":
+                return {"displays": {}}
+            if cmd[0] == "quit":
+                return {"remaining": []}
+
+        device = Mock(side_effect=respond)
+        device.native.side_effect = [{"sha256": "a"}, {"sha256": "b"}]
+        with (
+            patch.object(capture, "focused", return_value={"sessionId": 7, "app": 3, "pid": 42}),
+            patch.object(capture, "capture") as measure,
+            self.assertRaisesRegex(ValueError, "driver changed"),
+        ):
+            pipeline_sources.run(device, args, [], self.folder, None)
+        device.assert_any_call(
+            "env", "set", f"DD_VK_DRIVER={path}", f"VK_DRIVER_FILES={path}", f"VK_ICD_FILENAMES={path}"
+        )
+        device.native.assert_called_with(pipeline_sources.DRIVER, path, "42")
+        measure.assert_not_called()
+        device.assert_any_call("stop")
+
+    def test_crash_dialog_restores_only_our_game(self):
+        args = SimpleNamespace(app=3, close=True, deep=True, real_frames=True)
+        for sid, app, owned in [(7, 3, True), (8, 3, False), (7, 4, False)]:
+            output = self.folder / f"{sid}-{app}"
+            output.mkdir()
+            session = {"id": 7, "phase": "IDLE", "focus": {"focusedApp": 3}}
+
+            def respond(*cmd):
+                if cmd[0] == "state":
+                    return {"session": session}
+                if cmd[:2] == ("env", "list"):
+                    return {"pending": [], "pendingOverrides": []}
+                if cmd[0] == "focus":
+                    return {"displays": {}}
+                if cmd[0] == "settings":
+                    return {"setting": {"value": cmd[-1]}, "previous": "Adreno"}
+                if cmd[0] == "input":
+                    session.update(id=sid, focus={"focusedApp": app})
+                    raise RuntimeError("crash dialog")
+                if cmd[0] == "quit":
+                    return {"remaining": []}
+
+            device = Mock(side_effect=respond)
+            with (
+                patch.object(capture, "focused", return_value={"sessionId": 7, "app": 3}) as focused,
+                self.assertRaisesRegex(RuntimeError, "crash dialog"),
+            ):
+                pipeline_sources.run(device, args, [["input", "gamepad", "a"]], output, None)
+            focused.assert_called_once()
+            self.assertEqual(owned, (output / "restored.json").is_file())
+            self.assertEqual(owned, any(c.args == ("quit", "3") for c in device.call_args_list))
+            self.assertEqual(owned, device.native.call_args.args[0] == pipeline_sources.CLEAN)
+
+    def test_driver_requires_bounded_session(self):
+        for path, close in [("bad.json", True), ("/a.json:/b.json", True), ("/a.json", False)]:
+            args = SimpleNamespace(app=3, close=close, deep=False, driver=path)
+            device = Mock(
+                side_effect=[{"session": {"phase": "IDLE"}}, {"pending": [], "pendingOverrides": []}]
+            )
+            with self.assertRaisesRegex(ValueError, "absolute guest"):
+                pipeline_sources.run(device, args, [], self.folder, None)
+            device.native.assert_not_called()
 
     def test_existing_producer_left_running(self):
         with (

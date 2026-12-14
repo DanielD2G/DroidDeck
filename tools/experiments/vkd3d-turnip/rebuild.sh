@@ -65,9 +65,9 @@ build_turnip() {
     if [[ $1 == invocations || $1 == texture ]]; then variants=(params "$1"); git apply /exp/ir3-strided.patch /exp/ir3-hoist.patch; fi
     if [[ $1 == instance ]]; then variants=(hoist params instance reuse); git apply /exp/ir3-strided.patch; fi
     if [[ $1 == square ]]; then variants=(hoist inline square); git apply /exp/ir3-strided.patch; fi
-    if [[ $1 == branches || $1 == rows ]]; then
+    if [[ $1 == branches || $1 == rows || $1 == vertex ]]; then
         variants=(square-params common loop-schedule)
-        if [[ $1 == rows ]]; then variants=(square-params rows); fi
+        if [[ $1 != branches ]]; then variants=(square-params "$1"); fi
         git apply /exp/ir3-strided.patch /exp/ir3-hoist.patch /exp/turnip-linux.patch /exp/ir3-square.patch
     fi
     if [[ $1 == square-params ]]; then
@@ -84,7 +84,7 @@ build_turnip() {
             strided) git apply /exp/ir3-strided.patch ;;
             select|hoist|fragment|subgroup|record|lanes|wave-div|shared3) git apply "/exp/ir3-$mode.patch" ;;
             params|square-params) git apply /exp/turnip-indirect-params.patch ;;
-            texture|common|rows) git apply "/exp/ir3-$mode.patch" ;;
+            texture|common|rows|vertex) git apply "/exp/ir3-$mode.patch" ;;
             loop-schedule)
                 git apply -R /exp/ir3-common.patch
                 git apply /exp/ir3-loop-schedule.patch
@@ -101,7 +101,7 @@ build_turnip() {
         done
         case "$mode" in
             subgroup|record|lanes|wave-div|shared3) tests=("$mode") ;;
-            square|square-params|loop-schedule) tests=(square) ;;
+            square|square-params|loop-schedule|vertex) tests=(square) ;;
             common|rows) tests=(square "$mode") ;;
             wave-shared) tests=(shared3 wave-div) ;;
             *) tests=() ;;
@@ -127,14 +127,14 @@ build_turnip() {
 if [[ $0 == /exp/rebuild.sh && -f /.dockerenv ]]; then
     case "$1" in
         vkd3d|interleave|ubwc|scoped) build_vkd3d "$1" ;;
-        turnip|strided|select|tile|paired|hoist|fragment|coarse|subgroup|record|lanes|wave-div|shared3|wave-shared|draws|occupancy|square|square-params|instance|invocations|texture|branches|rows) build_turnip "$1" ;;
+        turnip|strided|select|tile|paired|hoist|fragment|coarse|subgroup|record|lanes|wave-div|shared3|wave-shared|draws|occupancy|square|square-params|instance|invocations|texture|branches|rows|vertex) build_turnip "$1" ;;
         *) exit 2 ;;
     esac
     exit
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
-if [[ $# == 3 && ( $1 == --strided || $1 == --select || $1 == --tile || $1 == --paired || $1 == --hoist || $1 == --fragment || $1 == --coarse || $1 == --subgroup || $1 == --record || $1 == --lanes || $1 == --wave-div || $1 == --shared3 || $1 == --wave-shared || $1 == --draws || $1 == --occupancy || $1 == --square || $1 == --square-params || $1 == --instance || $1 == --invocations || $1 == --texture || $1 == --branches || $1 == --rows ) ]]; then
+if [[ $# == 3 && ( $1 == --strided || $1 == --select || $1 == --tile || $1 == --paired || $1 == --hoist || $1 == --fragment || $1 == --coarse || $1 == --subgroup || $1 == --record || $1 == --lanes || $1 == --wave-div || $1 == --shared3 || $1 == --wave-shared || $1 == --draws || $1 == --occupancy || $1 == --square || $1 == --square-params || $1 == --instance || $1 == --invocations || $1 == --texture || $1 == --branches || $1 == --rows || $1 == --vertex ) ]]; then
     turnip=$(cd "$2" && pwd)
     grep -q 34f66dd5a0da928427228f93a0c83e8d87718b98 "$turnip/NOTICE"
     mkdir "$3"
@@ -145,8 +145,8 @@ if [[ $# == 3 && ( $1 == --strided || $1 == --select || $1 == --tile || $1 == --
         mkdir "$out/params" "$out/${1#--}"
     elif [[ $1 == --instance ]]; then
         mkdir "$out"/{hoist,params,instance,reuse}
-    elif [[ $1 == --rows ]]; then
-        mkdir "$out"/{square-params,rows}
+    elif [[ $1 == --rows || $1 == --vertex ]]; then
+        mkdir "$out/square-params" "$out/${1#--}"
     elif [[ $1 == --branches ]]; then
         mkdir "$out"/{square-params,common,loop-schedule}
     elif [[ $1 == --square-params ]]; then
@@ -164,7 +164,7 @@ if [[ $# == 3 && ( $1 == --strided || $1 == --select || $1 == --tile || $1 == --
 fi
 if [[ $# != 5 ]]; then
     echo "usage: $0 DD-Turnip-v1.4.2-source|--interleave|--ubwc|--scoped vkd3d-proton DroidDeck-Proton new-output-dir i386-windows" >&2
-    echo "       $0 --strided|--select|--tile|--paired|--hoist|--fragment|--coarse|--subgroup|--record|--lanes|--wave-div|--shared3|--wave-shared|--draws|--occupancy|--square|--square-params|--instance|--invocations|--texture|--branches|--rows DD-Turnip-v1.5.0-source new-output-dir" >&2
+    echo "       $0 --strided|--select|--tile|--paired|--hoist|--fragment|--coarse|--subgroup|--record|--lanes|--wave-div|--shared3|--wave-shared|--draws|--occupancy|--square|--square-params|--instance|--invocations|--texture|--branches|--rows|--vertex DD-Turnip-v1.5.0-source new-output-dir" >&2
     exit 2
 fi
 mode=vkd3d
