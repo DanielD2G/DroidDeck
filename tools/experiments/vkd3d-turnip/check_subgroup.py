@@ -9,7 +9,7 @@ import tempfile
 
 
 def run(build, name="subgroup"):
-    if name not in ("subgroup", "record", "lanes", "wave-div", "shared3", "square", "common"):
+    if name not in ("subgroup", "record", "lanes", "wave-div", "shared3", "square", "common", "rows"):
         raise ValueError("unknown IR3 test")
     test = Path(__file__).with_name(f"{name}.c").resolve()
     commands = json.loads((build / "compile_commands.json").read_text())

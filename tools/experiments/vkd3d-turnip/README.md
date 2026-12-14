@@ -1213,3 +1213,58 @@ published timeline. It can overlap GPU work. Once all writers exit, use
 the last 16384 batches. Threshold changes alone do not separate runs in
 the ring. Record them separately. Remove the probe package and mapping
 after testing.
+
+## Uniform buffer texel rows on Adreno 8xx
+
+Run `./rebuild.sh --rows DD-Turnip-v1.5.0-source new-output-dir` for
+the square-params control and a separate experimental Turnip ICD. The
+driver patch also applies directly to the performance fork of Mesa at
+`60a058d`. Keep the same VKD3D and Proton for both measurements.
+
+The compute pass recognizes four rows of 4–8 buffer fetches from one
+descriptor. Each row can start at a different uniform coordinate. Lanes
+0–7 read the first row, 8–15 the second and so on. Extra lanes repeat
+an existing coordinate. Each original result comes from a constant lane
+via read_invocation. The pass runs before lowering the preamble, on the
+entry block of fixed 64-invocation workgroups only. It rejects divergent
+addresses, barriers, descriptor changes and results used before the last
+read. The transformation can reduce texture instructions and register
+pressure, but adds lane transfers. Check both costs on the target GPU.
+
+The build runs the NIR checks in rows.c. For a hardware check, use a
+Linux ARM64 build environment with Vulkan headers, GCC and glslang.
+
+```sh
+gcc -O3 -Wall -Wextra -Werror rows/bench.c -lvulkan -o bench
+for w in 4 5 6 7 8; do
+    python3 rows/shader.py "$w" > "rows$w.comp"
+    glslangValidator -V "rows$w.comp" -o "rows$w.spv"
+    spirv-val "rows$w.spv"
+done
+```
+
+Copy the executable and SPIR-V to the Linux guest. Set A and B to the
+absolute paths of the two ICD JSON files. Use private output directories
+for each run. For example, for rows of length seven on the Adreno 840:
+
+```sh
+export DISABLE_GAMESCOPE_WSI=1 VK_LOADER_LAYERS_DISABLE='~implicit~'
+export MESA_SHADER_CACHE_DISABLE=true TU_DEBUG=sysmem
+run_rows() {
+    VK_DRIVER_FILES="$1" VK_ICD_FILENAMES="$1" ./bench rows7.spv device 7 > "$2"
+}
+run_rows "$A" a1.txt
+run_rows "$B" b1.txt
+run_rows "$B" b2.txt
+run_rows "$A" a2.txt
+```
+
+Reverse the order for the next round. Each process checks the last two
+dispatches per address mask against the CPU. Require `checked=3145728 errors=0`.
+Rows contain mask, pass, offset seed, start and end on CLOCK_BOOTTIME in
+ns, then GPU duration in ns. Discard the first six passes per mask. Use
+Perfetto power/gpu_frequency events bracketing both timestamps to reject
+clock transitions or unknown frequencies. Compare medians for the same
+mask, width and frequency with at least six samples per driver. Integer
+test data allows exact comparisons. Real game measurements are separate
+because the shader also does floating-point lighting and other work.
