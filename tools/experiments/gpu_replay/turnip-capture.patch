@@ -1,0 +1,167 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9713,6 +9713,142 @@
+    return !fs || !fs->reads_primid;
+ }
+ 
++#ifdef TU_HAS_KGSL
++#include <sys/mman.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <mutex>
++
++static bool
++dd_snapshot(tu_device *dev, uint64_t va, uint64_t len, void *dst)
++{
++   if (!va || !len)
++      return false;
++
++   bool ok = false;
++   mtx_lock(&dev->bo_mutex);
++   util_dynarray_foreach (&dev->dump_bo_list, tu_bo *, ptr) {
++      tu_bo *bo = *ptr;
++      if (va < bo->iova || len > bo->size || va - bo->iova > bo->size - len)
++         continue;
++      int fd = bo->shared_fd < 0 ? dev->physical_device->local_fd : bo->shared_fd;
++      off_t offset = bo->shared_fd < 0 ? (off_t)bo->gem_handle << 12 : 0;
++      void *map = mmap(nullptr, bo->size, PROT_READ, MAP_SHARED, fd, offset);
++      if (map != MAP_FAILED) {
++         memcpy(dst, (char *)map + (va - bo->iova), len);
++         munmap(map, bo->size);
++         ok = true;
++      }
++      break;
++   }
++   mtx_unlock(&dev->bo_mutex);
++   return ok;
++}
++
++static void
++dd_indexed(tu_cmd_buffer *cmd, uint32_t count, uint32_t instances, uint32_t first,
++           int32_t vertex, uint32_t base)
++{
++   const char *dir = getenv("DD_DRAW_CAPTURE");
++   if (!dir || !cmd->state.program || count == 0 || instances == 0 || count > 1000000)
++      return;
++   const char *vs = cmd->state.program->stage_blake3[MESA_SHADER_VERTEX];
++   if (strcmp(vs, "be1fcf75b2bd8bce610bb92f1c2d7191417a1427493dc0692443bb54772ed8d2"))
++      return;
++
++   static std::mutex lock;
++   std::lock_guard<std::mutex> hold(lock);
++   static uint32_t index, frame;
++   static uint64_t used;
++   uint32_t current = p_atomic_read_relaxed(&cmd->device->vk.current_frame);
++   if (index >= 48 || (index && current != frame) || used > (384ull << 20))
++      return;
++
++   int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
++   if (fd < 0)
++      return;
++   if (!index && unlinkat(fd, "arm", 0)) {
++      close(fd);
++      return;
++   }
++   frame = current;
++   char filename[64];
++   snprintf(filename, sizeof(filename), "%02u.txt", index++);
++   int out = openat(fd, filename, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
++   if (out < 0) {
++      close(fd);
++      return;
++   }
++   auto blob = [&](int id, uint64_t va, uint64_t len, uint32_t stride) -> void * {
++      if (!len || len > (96ull << 20) || used + len > (448ull << 20)) {
++         dprintf(out, "limit %d %llu %llu\n", id, (unsigned long long)va, (unsigned long long)len);
++         return nullptr;
++      }
++      char file[80];
++      snprintf(file, sizeof(file), "%llx-%llu.bin", (unsigned long long)va, (unsigned long long)len);
++      dprintf(out, "buffer %d %s %u\n", id, file, stride);
++      if (id >= 0 && faccessat(fd, file, F_OK, 0) == 0)
++         return nullptr;
++      void *p = malloc(len);
++      if (!p || !dd_snapshot(cmd->device, va, len, p)) {
++         dprintf(out, "unmapped %d\n", id);
++         free(p);
++         return nullptr;
++      }
++      int f = openat(fd, file, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
++      if (f >= 0) {
++         if (write(f, p, len) != (ssize_t)len)
++            dprintf(out, "short %d\n", id);
++         close(f);
++         used += len;
++      }
++      return p;
++   };
++   uint32_t width = cmd->state.index_size == INDEX4_SIZE_16_BIT ? 2 :
++                    cmd->state.index_size == INDEX4_SIZE_32_BIT ? 4 : 1;
++   dprintf(out, "draw %u %u %u %u %d %u %u\n", frame, count, instances, first, vertex, base, width);
++   dprintf(out, "fs %s\n", cmd->state.program->stage_blake3[MESA_SHADER_FRAGMENT]);
++   const uint32_t *pc = cmd->push_constants;
++   dprintf(out, "pc %u %u %u %u %u %u %u\n",pc[0],pc[1],pc[2],pc[3],pc[4],pc[5],pc[6]);
++   void *ib = blob(-1, cmd->state.index_va + (uint64_t)width * first, width * count, width);
++   if (ib) {
++      uint32_t lo = UINT32_MAX, hi = 0;
++      for (uint32_t i = 0; i < count; i++) {
++         uint32_t v = 0;
++         memcpy(&v, (char *)ib + i * width, width);
++         lo = MIN2(lo, v);
++         hi = MAX2(hi, v);
++      }
++      free(ib);
++      dprintf(out, "span %u %u\n", lo, hi);
++      for (int i = 0; i < 11; i++) {
++         uint32_t stride = cmd->vk.dynamic_graphics_state.vi_binding_strides[i];
++         auto vb = cmd->state.vb[i];
++         uint64_t n = MIN2((uint64_t)vb.size, ((uint64_t)hi + vertex + 1) * stride + 16);
++         dprintf(out, "vertex %d %u %u\n", i, (unsigned)vb.size, stride);
++         free(blob(i, vb.base, n, stride));
++      }
++   }
++   auto desc = tu_get_descriptors_state(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
++   uint64_t table = desc->set_iova[2] & ~63ull;
++   const uint32_t slots[] = {pc[2],pc[3],pc[3]+12,pc[3]+13,pc[4]+1,pc[4]+2,pc[4]+3,pc[4]+6,pc[4]+7,pc[4]+11};
++   for (unsigned i = 0; i < ARRAY_SIZE(slots); i++) {
++      uint32_t w[4] = {};
++      if (slots[i] >= 1000000 || !dd_snapshot(cmd->device, table + 128ull * slots[i], sizeof(w), w)) {
++         dprintf(out, "missing %u\n", i);
++         continue;
++      }
++      uint64_t va = w[0] | ((uint64_t)(w[1] & 0x1ffff) << 32);
++      uint64_t len = i >= 1 && i <= 3 ? 16ull * (w[1] >> 17) : w[2] * 2ull;
++      dprintf(out, "descriptor %u %08x %08x %08x %08x\n", i, w[0], w[1], w[2], w[3]);
++      free(blob(20 + i, va, len, 0));
++   }
++   dprintf(out, "end\n");
++   close(out);
++   close(fd);
++}
++#endif
++
+ template <chip CHIP>
+ VKAPI_ATTR void VKAPI_CALL
+ tu_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+@@ -9725,6 +9861,10 @@
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++#ifdef TU_HAS_KGSL
++   if (CHIP == A8XX)
++      dd_indexed(cmd, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
++#endif
+    if (CHIP == A8XX && tu_a850_draw_as_indirect(cmd)) {
+       uint64_t iova;
+       uint32_t *a = tu_a850_alloc_draw_args(cmd, 5, &iova);
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -4989,7 +4989,7 @@
+ {
+    bo->dump_bo_list_idx = ~0;
+ 
+-   if (!FD_RD_DUMP(ENABLE))
++   if (!FD_RD_DUMP(ENABLE) && !getenv("DD_DRAW_CAPTURE"))
+       return;
+ 
+    mtx_lock(&dev->bo_mutex);

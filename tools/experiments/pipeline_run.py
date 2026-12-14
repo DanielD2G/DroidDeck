@@ -232,7 +232,17 @@ def main():
     )
     vulkan.add_argument("--driver", required=True, help="ICD manifest in the guest")
     vulkan.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
-    for parser in (commands, attach, launch, vulkan):
+    vertex = actions.add_parser("vertex", help="repeat a private indexed geometry capture with Steam closed")
+    vertex.add_argument("folder", type=Path, help="trusted player and packed capture directory")
+    vertex.add_argument("--driver", required=True, help="guest control ICD manifest")
+    vertex.add_argument("--cases", type=Path, required=True, help="trusted experiment matrix")
+    vertex.add_argument("--out", type=Path, required=True)
+    vertex.add_argument("--repeat", type=int, default=256)
+    vertex.add_argument("--loops", type=int, default=1, help="synthetic repetitions inside one pass")
+    vertex.add_argument("--mrt", action="store_true", help="five color targets and seeded depth")
+    vertex.add_argument("--clock-seconds", type=int, default=0, help="optional Perfetto duration, 1-600 s")
+    vertex.add_argument("--tp", default=os.getenv("TRACE_PROCESSOR", shutil.which("trace_processor_shell")))
+    for parser in (commands, attach, launch, vulkan, vertex):
         parser.add_argument(
             "--serial", default=os.getenv("ANDROID_SERIAL"), required=not os.getenv("ANDROID_SERIAL")
         )
@@ -267,7 +277,15 @@ def main():
     symbols = actions.add_parser("symbols", help="index an AArch64 ELF by build ID")
     symbols.add_argument("binaries", type=Path, nargs="+")
     symbols.add_argument("--nm", default="llvm-nm")
+    from gpu_replay import sweep, transfer
+
+    sweep.parser(actions)
+    transfer.parser(actions)
     args = p.parse_args()
+    if args.action == "transfer":
+        return transfer.execute(args)
+    if args.action == "sweep":
+        return sweep.execute(args)
     if args.action == "symbols":
         for binary in args.binaries:
             print(pipeline_symbols.index(binary, args.nm, LAB / "symbols"))
@@ -312,6 +330,10 @@ def main():
         return report(args.folder, args.out, args.turnip, args.queue, args.queue_to_boot_ns)
     os.environ["DROIDDECK_PACKAGE"] = args.package
     device = Device(args.serial)
+    if args.action == "vertex":
+        from gpu_replay.batch import execute
+
+        return execute(device, args)
     if args.action == "vulkan":
         import pipeline_vulkan
 

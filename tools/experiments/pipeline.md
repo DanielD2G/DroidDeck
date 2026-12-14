@@ -260,3 +260,10 @@ time range or use different denominators. Averages are unweighted sample summari
 for stale vendor assumptions, e.g. a fixed peak clock in the utilization description.
 An empty map gives no hardware evidence. Device-wide counters alone cannot assign a cache
 miss to a shader. No counters are requested in the default capture.
+
+## Repeat a vertex workload with Steam closed
+
+Use [the Turnip geometry experiment](gpu_replay/README.md) with
+`tools/droiddeck-profile vertex`. It checks the captured vertex binary, renders indexed draws
+on the device and compares candidates in forward and reverse order. The optional clock trace
+filters individual submissions. This diagnostic stage has no game frame rate.

@@ -1,0 +1,15 @@
+--- a/src/freedreno/ir3/ir3_sched.c
++++ b/src/freedreno/ir3/ir3_sched.c
+@@ -1000,9 +1000,9 @@
+       }
+ 
+       /* Favor ready consumers without keeping unrelated inputs live. */
+-      int score = 16 * live_effect(n->instr) - 12 * (ready + children) +
+-                  9 * pending + 13 * (int)new_regs(n->instr) +
+-                  8 * (int)node_delay(ctx, n) - (int)MIN2(64u, n->max_delay);
++      int score = 16 * live_effect(n->instr) - 12 * (ready + children) -
++                  9 * pending + 45 * (int)should_defer(ctx, n->instr) -
++                  (int)MIN2(64u, n->max_delay);
+       if (!chosen || score < best) {
+          best = score;
+          chosen = n;
