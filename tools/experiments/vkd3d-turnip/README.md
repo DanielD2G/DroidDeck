@@ -1157,3 +1157,59 @@ The common pass runs after CSE in the NIR optimization loop, on external compute
 The loop schedule uses ordinary branches in the alternative variant. Within loop blocks of at least 64 instructions with at least two SY producers, the scheduler ranks ready instructions by changes in live values, number of dependent operations, remaining dependencies and critical path length. It keeps the DAG, address register checks, delay rules and post-scheduler. The control remains available. A candidate must increase estimated wave capacity with fewer registers, fewer instructions, no extra NOPs, preamble instructions, texture or memory operations, no private spills, the same subgroup width and a lower sum of instructions plus estimated SS and SY stalls. Either stall category can increase on its own. See test_turnip_loop_schedule.py for the boundaries.
 
 The first compilation records whether it emitted a predicated branch or found a loop block eligible for the alternative order. If neither occurred, the alternative cannot change code generation and the compiler skips it. In the local replay of 5367 compute pipelines this reduced alternative compilations from 2235 to 1131. All five accepted alternatives and all final shader binary hashes matched the earlier policy. The remaining retries still cost time on cache misses. Both packages are for controlled tests only. There are no application identifiers, shader hashes or profile changes in either patch.
+
+## Whole-batch depth on Turnip
+
+The optional `turnip-batch-probe.patch` applies to vkd3d-proton
+`5118d046d0d72a610d3f5579025ebdd06d030aee` in the performance fork.
+It includes the original two-batch scheduler and precedes the adaptive
+change. Apply the patch after checking out this revision, before building
+the ARM64X libraries. Leave the packaged Proton series alone. The probe
+adds recording overhead even in its control mode.
+
+Use one fresh file per process. In the Linux guest, before launching the
+game, run the following with `batch_probe.py` from this directory.
+
+```sh
+python3 batch_probe.py "$HOME/.cache/batch.bin" create
+export VKD3D_TURNIP_PROBE="Z:$HOME/.cache/batch.bin"
+```
+
+The WCP and environment override belong only to the test game. Once the
+game is rendering, run these commands in the same Linux filesystem.
+
+```sh
+python3 batch_probe.py "$HOME/.cache/batch.bin" status
+python3 batch_probe.py "$HOME/.cache/batch.bin" select 5 --threshold 16
+python3 batch_probe.py "$HOME/.cache/batch.bin" select 2
+```
+
+Depth one waits for the last published timeline value. Depth two waits
+one batch further back and depth three waits two batches further back.
+Inactive compute resets the history. There are no splits within a batch.
+The threshold uses VKD3D's command cost estimate, summed across the batch.
+
+| Mode | Depth for light work | Depth at or above threshold |
+|---|---|---|
+| 1, 2, 3 | Mode number | Mode number |
+| 4 | 2 | 1 |
+| 5 | 3 | 2 |
+| 6, based on previous batch | 3 | 2 |
+| 7, both batches must reach threshold | 2 | 1 |
+| 8 | 3 | 1 |
+
+Modes 9, 10 and 11 use depth two and request 2×2, 2×1 and 1×2 fragment
+shading on eligible depth-tested draws with multiple color targets.
+These are quality experiments. They can change pixels and shader side
+effects. Keep them out of full-rate measurements and regular profiles.
+The counter records dynamic rate commands, not shaded pixels. No override
+is made for an explicit game rate, image or non-default combiner.
+
+Discard the transition after each switch. Compare against mode 2 in both
+orders and record thermal limits, GPU busy time, presentation intervals
+and the same camera move. The wait duration is CPU time spent waiting on a
+published timeline. It can overlap GPU work. Once all writers exit, use
+`python3 batch_probe.py "$HOME/.cache/batch.bin" report` for a summary of
+the last 16384 batches. Threshold changes alone do not separate runs in
+the ring. Record them separately. Remove the probe package and mapping
+after testing.

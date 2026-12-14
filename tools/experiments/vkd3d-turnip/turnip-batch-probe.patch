@@ -1,0 +1,207 @@
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -7686,6 +7686,7 @@
+         if (new_active_flags & ~list->dynamic_state.active_flags & VKD3D_DYNAMIC_STATE_VERTEX_BUFFER_STRIDE)
+             list->dynamic_state.dirty_vbos = ~0u;
+         list->dynamic_state.dirty_flags |= new_active_flags & ~list->dynamic_state.active_flags;
++        list->dynamic_state.dirty_flags |= new_active_flags & VKD3D_DYNAMIC_STATE_FRAGMENT_SHADING_RATE;
+         list->command_buffer_pipeline = vk_pipeline;
+     }
+ 
+@@ -8389,6 +8390,74 @@
+     return true;
+ }
+ 
++struct dd_batch {
++    uint64_t ts, wait, cost, previous, depth, mode, queue, timeline;
++};
++struct dd_probe {
++    uint32_t mode, write, threshold, ready;
++    uint32_t coarse, reserved[3];
++    struct dd_batch batches[16384];
++};
++static struct dd_probe *dd_probe;
++static pthread_once_t dd_once = PTHREAD_ONCE_INIT;
++static void dd_open(void)
++{
++    HANDLE f, m;
++    LARGE_INTEGER length;
++    char path[1024];
++    if (!vkd3d_get_env_var("VKD3D_TURNIP_PROBE", path, sizeof(path)) || !path[0])
++        return;
++    f = CreateFileA(path, GENERIC_READ | GENERIC_WRITE,
++            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
++    if (f == INVALID_HANDLE_VALUE)
++        return;
++    if (!GetFileSizeEx(f, &length) || length.QuadPart != sizeof(struct dd_probe))
++    {
++        CloseHandle(f);
++        return;
++    }
++    m = CreateFileMappingA(f, NULL, PAGE_READWRITE, 0, sizeof(struct dd_probe), NULL);
++    CloseHandle(f);
++    if (!m)
++        return;
++    dd_probe = MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(struct dd_probe));
++    CloseHandle(m);
++    if (dd_probe)
++        __atomic_store_n(&dd_probe->ready, 1, __ATOMIC_RELEASE);
++}
++
++static void dd_deferred_rate(struct d3d12_command_list *list, VkExtent2D *size)
++{
++    const struct d3d12_graphics_pipeline_state *g = &list->state->graphics;
++    unsigned int mode, i;
++
++    if (!dd_probe || list->device->device_info.vulkan_1_2_properties.driverID != VK_DRIVER_ID_MESA_TURNIP ||
++            size->width != 1 || size->height != 1 || list->vrs_image ||
++            !d3d12_command_list_has_depth_stencil_view(list) ||
++            list->dynamic_state.fragment_shading_rate.combiner_ops[0] != VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR ||
++            list->dynamic_state.fragment_shading_rate.combiner_ops[1] != VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR ||
++            !g->ds_desc.depthTestEnable || g->rt_count < 2 || g->blend_desc.logicOpEnable ||
++            g->ms_desc.alphaToCoverageEnable || g->ms_desc.rasterizationSamples != VK_SAMPLE_COUNT_1_BIT ||
++            g->ms_desc.sampleShadingEnable || (g->sample_mask & 1) != 1)
++        return;
++
++    mode = __atomic_load_n(&dd_probe->mode, __ATOMIC_RELAXED);
++    if (mode < 9 || mode > 11)
++        return;
++    for (i = 0; i < g->rt_count; i++)
++        if (g->blend_attachments[i].blendEnable)
++            return;
++    for (i = 0; i < g->stage_count; i++)
++        if (g->code[i].meta.flags & (VKD3D_SHADER_META_FLAG_EXPORTS_SAMPLE_MASK |
++                VKD3D_SHADER_META_FLAG_USES_DEPTH_STENCIL_WRITE | VKD3D_SHADER_META_FLAG_USES_SAMPLE_RATE_SHADING |
++                VKD3D_SHADER_META_FLAG_USES_RASTERIZER_ORDERED_VIEWS | VKD3D_SHADER_META_FLAG_FEEDBACK_LOOP))
++            return;
++
++    size->width = mode == 11 ? 1 : 2;
++    size->height = mode == 10 ? 1 : 2;
++    __atomic_fetch_add(&dd_probe->coarse, 1, __ATOMIC_RELAXED);
++}
++
+ static void d3d12_command_list_update_dynamic_state(struct d3d12_command_list *list)
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+@@ -8616,8 +8685,11 @@
+ 
+     if (dyn_state->dirty_flags & VKD3D_DYNAMIC_STATE_FRAGMENT_SHADING_RATE)
+     {
++        VkExtent2D size = dyn_state->fragment_shading_rate.fragment_size;
++        pthread_once(&dd_once, dd_open);
++        dd_deferred_rate(list, &size);
+         VK_CALL(vkCmdSetFragmentShadingRateKHR(list->cmd.vk_command_buffer,
+-                &dyn_state->fragment_shading_rate.fragment_size,
++                &size,
+                 dyn_state->fragment_shading_rate.combiner_ops));
+     }
+ 
+@@ -8937,8 +9009,11 @@
+ 
+     /* It's not possible to modify rendering info while a render pass is in flight. */
+     if (!(list->rendering_info.state_flags & VKD3D_RENDERING_ACTIVE))
++    {
++        list->dynamic_state.dirty_flags |= VKD3D_DYNAMIC_STATE_FRAGMENT_SHADING_RATE;
+         if (!d3d12_command_list_update_rendering_info(list))
+             return false;
++    }
+ 
+     if (pipeline_type != VKD3D_PIPELINE_TYPE_NONE)
+     {
+@@ -22352,6 +22427,7 @@
+     }
+ 
+     list->vrs_image = vrs_image;
++    list->dynamic_state.dirty_flags |= VKD3D_DYNAMIC_STATE_FRAGMENT_SHADING_RATE;
+ }
+ 
+ static void STDMETHODCALLTYPE d3d12_command_list_DispatchMesh(d3d12_command_list_iface *iface, UINT x, UINT y, UINT z)
+@@ -25709,13 +25785,52 @@
+     return ret;
+ }
+ 
+-static void d3d12_command_queue_interleave_batches(struct d3d12_command_queue *queue, bool active)
+-{
+-    /* Keep suspended render passes within one submit. Wait only on an older, published
+-     * batch before acquiring the shared queue, leaving one batch for the GPU. */
+-    if (active && queue->prior_batch_timeline)
+-        d3d12_command_queue_wait_staggered_submission(queue, queue->prior_batch_timeline);
+-    queue->prior_batch_timeline = active ? queue->last_submission_timeline_value : 0;
++static void d3d12_command_queue_interleave_batches(struct d3d12_command_queue *queue, bool active,
++        const struct d3d12_command_queue_submission_execute *exec)
++{
++    uint64_t value, start, cost = 0, limit = 512;
++    unsigned int i, depth = 2, mode = 2;
++
++    if (!active)
++    {
++        queue->prior_batch_timeline = queue->dd_older = queue->dd_previous_cost = 0;
++        return;
++    }
++
++    pthread_once(&dd_once, dd_open);
++    for (i = 0; i < exec->cmd_count; i++)
++        cost += exec->cmd_cost[i];
++    if (dd_probe)
++    {
++        mode = __atomic_load_n(&dd_probe->mode, __ATOMIC_ACQUIRE);
++        limit = __atomic_load_n(&dd_probe->threshold, __ATOMIC_RELAXED);
++    }
++    switch (mode)
++    {
++        case 1:
++        case 2:
++        case 3: depth = mode; break;
++        case 4: depth = cost >= limit ? 1 : 2; break;
++        case 5: depth = cost >= limit ? 2 : 3; break;
++        case 6: depth = queue->dd_previous_cost >= limit ? 2 : 3; break;
++        case 7: depth = cost >= limit && queue->dd_previous_cost >= limit ? 1 : 2; break;
++        case 8: depth = cost >= limit ? 1 : 3; break;
++    }
++    value = depth == 1 ? queue->last_submission_timeline_value :
++            depth == 3 ? queue->dd_older : queue->prior_batch_timeline;
++    start = vkd3d_get_current_time_ns();
++    if (value)
++        d3d12_command_queue_wait_staggered_submission(queue, value);
++    if (dd_probe)
++    {
++        uint64_t elapsed = vkd3d_get_current_time_ns() - start;
++        unsigned int ix = __atomic_fetch_add(&dd_probe->write, 1, __ATOMIC_RELAXED);
++        dd_probe->batches[ix % 16384] = (struct dd_batch){start, elapsed, cost,
++                queue->dd_previous_cost, depth, mode, (uintptr_t)queue, value};
++    }
++    queue->dd_previous_cost = cost;
++    queue->dd_older = queue->prior_batch_timeline;
++    queue->prior_batch_timeline = queue->last_submission_timeline_value;
+ }
+ 
+ static void d3d12_command_queue_execute(struct d3d12_command_queue *command_queue,
+@@ -25752,7 +25867,7 @@
+     stagger_submissions = d3d12_command_queue_needs_staggered_submissions(command_queue);
+     if (command_queue->device->workarounds.tiler_suspend_resume)
+     {
+-        d3d12_command_queue_interleave_batches(command_queue, stagger_submissions);
++        d3d12_command_queue_interleave_batches(command_queue, stagger_submissions, exec);
+         stagger_submissions = false;
+     }
+ 
+@@ -26789,7 +26904,7 @@
+     queue->submissions_size = 0;
+     queue->drain_count = 0;
+     queue->queue_drain_count = 0;
+-    queue->prior_batch_timeline = 0;
++    queue->prior_batch_timeline = queue->dd_older = queue->dd_previous_cost = 0;
+     queue->last_compute_batch_time_ns = 0;
+ 
+     if ((rc = pthread_mutex_init(&queue->queue_lock, NULL)) < 0)
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -3939,7 +3939,7 @@
+     uint64_t last_submission_timeline_value;
+     UINT64 last_submission_time_ns;
+     bool stagger_submissions;
+-    uint64_t prior_batch_timeline;
++    uint64_t prior_batch_timeline, dd_older, dd_previous_cost;
+     uint64_t last_compute_batch_time_ns;
+ 
+     struct vkd3d_fence_worker fence_worker;
