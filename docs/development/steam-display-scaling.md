@@ -284,3 +284,14 @@ This cannot recover a lower internal render resolution from an already-native ba
 Steam's per-game Properties -> Game Resolution can instead provide a lower-resolution virtual
 display. Changing the whole session's resolution through Steam's Display settings is separate:
 the nested Wayland backend does not expose physical output modes there.
+
+## Limiting the Steam client on a high-resolution panel
+
+For a single handheld Steam session, run `tools/droiddeckctl env set DD_STEAM_MAX_HEIGHT=720`
+before starting Steam. The client renders a smaller interface, which can look softer. The output
+size and Steam's per-game resolution choices stay unchanged. Check the two window sizes with
+`tools/droiddeckctl focus` after launching a game.
+
+The session sets `GAMESCOPE_STEAM_MAX_HEIGHT` on the client's root window before Steam starts.
+It keeps an existing value. The option accepts a decimal height from 720 to one less than the
+session height. Leaving it unset preserves the original behavior. Desktop sessions ignore it.

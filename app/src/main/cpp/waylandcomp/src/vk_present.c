@@ -3340,6 +3340,14 @@ int vkp_update_map(int scene_w, int scene_h) {
     return g_map.valid ? 0 : -1;
 }
 
+int vkp_upscaler_is_identity(int scene_w, int scene_h, const struct vkp_draw *d) {
+    if (!d || !d->img || d->blend || d->dx || d->dy || d->sx || d->sy ||
+        d->dw != scene_w || d->dh != scene_h || d->sw != scene_w || d->sh != scene_h ||
+        d->img->w != scene_w || d->img->h != scene_h) return 0;
+    if (!vkp_effects_upscaling() || vkp_effects_postprocessing()) return 0;
+    return vkp_update_map(scene_w, scene_h) == 0 && g_map.kx == 1.0f && g_map.ky == 1.0f;
+}
+
 int vkp_map_rect(int img_w, int img_h, const int dst[4], int out[8]) {
     struct vkp_image tmp = {.w = img_w, .h = img_h};
     struct vkp_draw d = {&tmp, 0, 0, (float)img_w, (float)img_h, dst[0], dst[1], dst[2], dst[3]};

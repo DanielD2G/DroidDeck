@@ -3391,7 +3391,8 @@ static void render_scene(void) {
         }
         if (fg_pass)
             r = generated >= 0 ? 0 : -1;
-        else if (generated >= 0 && !(fx_on && li >= 0) && ls && ls->dmabuf_buf && ahb_swapchain_has_ahb(ls->dmabuf_buf))
+        else if (generated >= 0 && ls && ls->dmabuf_buf && ahb_swapchain_has_ahb(ls->dmabuf_buf) &&
+                 (!fx_on || li < 0 || (!framegen && !hs.n_hdr && !over && vkp_upscaler_is_identity(w, h, ld))))
             r = ahb_swapchain_present(ls->dmabuf_buf, ls, w, h, ld);
         if (!fg_pass && generated >= 0 && !fx_on && !framegen && r != 0) {
             if (!ls || !ls->dmabuf_buf)

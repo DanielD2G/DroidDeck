@@ -168,16 +168,42 @@ object ShaderPrecompManager {
             env.filterKeys { it !in DRIVER_KEYS }.toSortedMap().forEach { (k, v) -> append(k).append('=').append(v).append('\n') }
         }
         val header = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
-        return (listOf(header) + archives.map { archiveEntry(shaderDir, it) }).joinToString("\n")
+        val mixed = archives.any { it.name == "steam_pipeline_cache.foz" }
+        val entries = archives.map {
+            val suffix = if (mixed && isLocalBucket(it)) ":isolated" else ""
+            val path = it.relativeTo(shaderDir).path.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            "$path:${it.length()}$suffix"
+        }
+        return (listOf(header) + entries).joinToString("\n")
     }
 
-    private fun archiveEntry(shaderDir: File, archive: File): String = "${archive.relativeTo(shaderDir).path}:${archive.length()}"
+    private fun isLocalBucket(file: File): Boolean = file.name == "steamapp_pipeline_cache.foz"
 
-    internal fun pendingArchives(stored: String, stamp: String, shaderDir: File, archives: List<File>): List<File> {
+    internal fun pendingArchives(stored: String, stamp: String, archives: List<File>): List<File> {
         val done = stored.lines()
-        if (done.first() != stamp.lines().first()) return archives
+        val current = stamp.lines()
+        if (done.first() != current.first()) return archives
         val entries = done.drop(1).toHashSet()
-        return archives.filter { archiveEntry(shaderDir, it) !in entries }
+        return archives.filterIndexed { i, _ -> current[i + 1] !in entries }
+    }
+
+    internal fun replayPending(game: Game, cancelled: AtomicBoolean, replay: (List<File>) -> Int): Int {
+        // Fossilize can skip valid local pipelines when a downloaded Steam database is opened alongside them.
+        val (local, other) = game.pending.partition(::isLocalBucket)
+        val remaining = game.pending.toMutableSet()
+        for (batch in listOf(local, other)) {
+            if (batch.isEmpty()) continue
+            if (cancelled.get()) return PARTIAL_EXIT
+            val rc = replay(batch)
+            if (cancelled.get()) return PARTIAL_EXIT
+            if (rc != 0) return rc
+            remaining.removeAll(batch.toSet())
+            val completed = game.stamp.lineSequence().filterIndexed { i, _ ->
+                i == 0 || game.archives[i - 1] !in remaining
+            }
+            writeStamp(game.shaderDir, completed.joinToString("\n"))
+        }
+        return 0
     }
 
     internal fun readStamp(shaderDir: File): String {
@@ -247,7 +273,7 @@ object ShaderPrecompManager {
             }
             val stamp = stamp(driver, env, dir, archives)
             val cached = Files.isDirectory(File(dir, CACHE_DIR).toPath(), LinkOption.NOFOLLOW_LINKS)
-            val pending = if (cached) pendingArchives(readStamp(dir), stamp, dir, archives) else archives
+            val pending = if (cached) pendingArchives(readStamp(dir), stamp, archives) else archives
             Game(game.shaderKey, game.name, dir, archives, env, stamp, pending)
         }
         return UiState(ready = ready, cacheBytes = ready.sumOf { dirBytes(File(it.shaderDir, CACHE_DIR)) }, supported = supported(context))
@@ -411,22 +437,27 @@ object ShaderPrecompManager {
                 post { it.copy(running = game.name, runningKey = game.key, done = index, total = todo.size, pipelinesDone = 0, pipelinesTotal = 0, failed = null) }
                 val binds = ArrayList<String>()
                 val shaderDir = guestPath(context, rootfs, game.shaderDir, "/mnt/dd-shader-cache/${game.key}", binds)
-                val archives = game.pending.map { "$shaderDir/${it.relativeTo(game.shaderDir).path}" }
+                val env = replayEnv(game.env, shaderDir, driver)
                 val cache = File(game.shaderDir, CACHE_DIR).apply { mkdirs() }
                 val otherBytes = knownBytes - dirBytes(cache)
                 var last = ""
                 val rc = try {
-                    GuestCommand.run(
-                        context = context,
-                        argv = replayCommand(replayEnv(game.env, shaderDir, driver), archives, threads()),
-                        logName = "shader-precomp-${game.key}",
-                        extraBinds = binds.takeIf { it.isNotEmpty() },
-                        cancelled = cancelled,
-                    ) { line ->
-                        if (line.isNotBlank()) last = line.trim()
-                        pipelineCount(line)?.let { (done, total) ->
-                            val bytes = otherBytes + dirBytes(cache)
-                            post { it.copy(pipelinesDone = done, pipelinesTotal = total, cacheBytes = bytes) }
+                    replayPending(game, cancelled) { batch ->
+                        val archives = batch.map { "$shaderDir/${it.relativeTo(game.shaderDir).path}" }
+                        val suffix = if (isLocalBucket(batch.first())) "-local" else ""
+                        last = ""
+                        GuestCommand.run(
+                            context = context,
+                            argv = replayCommand(env, archives, threads()),
+                            logName = "shader-precomp-${game.key}$suffix",
+                            extraBinds = binds.takeIf { it.isNotEmpty() },
+                            cancelled = cancelled,
+                        ) { line ->
+                            if (line.isNotBlank()) last = line.trim()
+                            pipelineCount(line)?.let { (done, total) ->
+                                val bytes = otherBytes + dirBytes(cache)
+                                post { it.copy(pipelinesDone = done, pipelinesTotal = total, cacheBytes = bytes) }
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -435,7 +466,8 @@ object ShaderPrecompManager {
                 }
                 knownBytes = otherBytes + dirBytes(cache)
                 if (cancelled.get()) break
-                if (rc == 0) writeStamp(game.shaderDir, game.stamp) else if (replayFailed(rc)) {
+                if (rc == 0) continue
+                if (replayFailed(rc)) {
                     failures.add(game.name)
                     Log.w(TAG, "${game.name}: replay exited $rc: $last")
                 } else {

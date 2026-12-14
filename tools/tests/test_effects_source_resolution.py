@@ -32,7 +32,7 @@ class EffectsSourceResolutionTest(unittest.TestCase):
             'static void effects_source_note(',
             'static void effects_overlay_draws(',
             'static int render_impl(', 'static int pass_begin_impl(', 'static int pass_finish(', 'int vkp_pass_copy_generated(',
-            'int vkp_pass_t2_size('))
+            'int vkp_pass_t2_size(', 'int vkp_upscaler_is_identity('))
         # The lines of effects_run that decide whether a chain runs. One that runs hands back its target, made at the
         # output size; without one the scene comes back at its input size.
         run = function(effects, 'static VkImage effects_run(')
@@ -80,6 +80,9 @@ class EffectsSourceResolutionTest(unittest.TestCase):
 
     def test_low_resolution_viewport_is_copied_at_native_buffer_size(self):
         self.check_case('helper')
+
+    def test_only_an_unmodified_one_to_one_picture_can_skip_the_upscaler(self):
+        self.check_case('identity')
 
     def test_a_source_within_a_pixel_of_the_buffer_is_still_upscaled(self):
         self.check_case('near-full')
@@ -384,6 +387,29 @@ static void reset(void) {
     g_pass.active = 0; g_extent = (VkExtent2D){1920, 1080};
     generations = post_count = fg_w = fg_h = 0;
     image.w = 1280; image.h = 720;
+}
+static void check_identity(void) {
+    struct vkp_draw d = fullscreen();
+    assert(!vkp_upscaler_is_identity(1920, 1080, &d));
+    image.w = 1920; image.h = 1080;
+    d = fullscreen();
+    for (int mode = 3; mode <= 8; mode++) {
+        g_cur.scaling = mode;
+        assert(vkp_upscaler_is_identity(1920, 1080, &d) == (mode != 6));
+        postprocessing = 1;
+        assert(!vkp_upscaler_is_identity(1920, 1080, &d));
+        postprocessing = 0;
+    }
+    d.sw -= 0.5f;
+    assert(!vkp_upscaler_is_identity(1920, 1080, &d));
+    d = fullscreen(); d.dx = 1;
+    assert(!vkp_upscaler_is_identity(1920, 1080, &d));
+    d = fullscreen(); d.blend = 1;
+    assert(!vkp_upscaler_is_identity(1920, 1080, &d));
+    d = fullscreen(); g_extent.width++;
+    assert(!vkp_upscaler_is_identity(1920, 1080, &d));
+    g_extent = (VkExtent2D){1920, 1079};
+    assert(!vkp_upscaler_is_identity(1920, 1080, &d));
 }
 static void check_helper(void) {
     struct vkp_draw original = fullscreen(), before = original, selected;
@@ -799,6 +825,7 @@ static void check_tier2_size(void) {
 int main(int argc, char **argv) {
     assert(argc == 2); reset();
     if (!strcmp(argv[1], "helper")) check_helper();
+    else if (!strcmp(argv[1], "identity")) check_identity();
     else if (!strcmp(argv[1], "near-full")) check_near_full_source();
     else if (!strcmp(argv[1], "rejections")) check_rejections();
     else if (!strcmp(argv[1], "render")) check_path(0);

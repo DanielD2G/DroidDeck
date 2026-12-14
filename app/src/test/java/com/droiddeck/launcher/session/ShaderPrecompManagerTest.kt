@@ -9,6 +9,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ShaderPrecompManagerTest {
     @get:Rule val temp = TemporaryFolder()
@@ -191,19 +192,62 @@ class ShaderPrecompManagerTest {
         val env = mapOf("MESA_DISK_CACHE_SINGLE_FILE" to "1")
         val a = ShaderPrecompManager.Driver(emptyMap(), "a")
         val done = ShaderPrecompManager.stamp(a, env, shader, listOf(steam, run1))
-        assertEquals(listOf(steam, run1), ShaderPrecompManager.pendingArchives("", done, shader, listOf(steam, run1)))
-        assertTrue(ShaderPrecompManager.pendingArchives(done, done, shader, listOf(steam, run1)).isEmpty())
+        assertEquals(listOf(steam, run1), ShaderPrecompManager.pendingArchives("", done, listOf(steam, run1)))
+        assertTrue(ShaderPrecompManager.pendingArchives(done, done, listOf(steam, run1)).isEmpty())
 
         steam.setLastModified(steam.lastModified() + 60_000L)
         val run2 = File(foz, "steamapprun_pipeline_cache.abc.2.foz").apply { writeBytes(byteArrayOf(2)) }
         run1.writeBytes(byteArrayOf(1, 3))
         val now = listOf(steam, run1, run2)
-        assertEquals(listOf(run1, run2), ShaderPrecompManager.pendingArchives(done, ShaderPrecompManager.stamp(a, env, shader, now), shader, now))
+        assertEquals(listOf(run1, run2), ShaderPrecompManager.pendingArchives(done, ShaderPrecompManager.stamp(a, env, shader, now), now))
 
         val b = ShaderPrecompManager.Driver(emptyMap(), "b")
-        assertEquals(now, ShaderPrecompManager.pendingArchives(done, ShaderPrecompManager.stamp(b, env, shader, now), shader, now))
+        assertEquals(now, ShaderPrecompManager.pendingArchives(done, ShaderPrecompManager.stamp(b, env, shader, now), now))
         val tuned = ShaderPrecompManager.stamp(a, env + ("TU_DEBUG" to "x"), shader, now)
-        assertEquals(now, ShaderPrecompManager.pendingArchives(done, tuned, shader, now))
+        assertEquals(now, ShaderPrecompManager.pendingArchives(done, tuned, now))
+    }
+
+    @Test fun localRecordingsRunFirstAndSurviveAPartialSteamReplay() {
+        val dir = temp.newFolder("2215430")
+        val steam = File(dir, "steam_pipeline_cache.foz").apply { writeText("steam") }
+        val local = File(dir, "steamapp_pipeline_cache.foz").apply { writeText("local") }
+        val run = File(dir, "steamapprun_pipeline_cache.abc.1.foz").apply { writeText("run") }
+        val archives = listOf(steam, local, run)
+        val stamp = ShaderPrecompManager.stamp(ShaderPrecompManager.Driver(emptyMap(), "a"), emptyMap(), dir, archives)
+        val game = ShaderPrecompManager.Game(dir.name, "game", dir, archives, emptyMap(), stamp)
+        val batches = mutableListOf<List<File>>()
+        val rc = ShaderPrecompManager.replayPending(game, AtomicBoolean()) {
+            batches.add(it)
+            if (steam in it) ShaderPrecompManager.PARTIAL_EXIT else 0
+        }
+        assertEquals(ShaderPrecompManager.PARTIAL_EXIT, rc)
+        assertEquals(listOf(listOf(local), listOf(steam, run)), batches)
+        val pending = ShaderPrecompManager.pendingArchives(ShaderPrecompManager.readStamp(dir), stamp, archives)
+        assertEquals(listOf(steam, run), pending)
+        assertEquals(0, ShaderPrecompManager.replayPending(game.copy(pending = pending), AtomicBoolean()) {
+            assertEquals(pending, it)
+            0
+        })
+        assertEquals(stamp, ShaderPrecompManager.readStamp(dir))
+        val legacy = stamp.replace(":isolated", "")
+        assertEquals(listOf(local), ShaderPrecompManager.pendingArchives(legacy, stamp, archives))
+    }
+
+    @Test fun cancellationAndErrorsNeverStampAnUnfinishedBatch() {
+        val dir = temp.newFolder("cancelled")
+        val files = listOf("steam_pipeline_cache.foz", "steamapp_pipeline_cache.foz").map { File(dir, it).apply { writeText("a") } }
+        val stamp = ShaderPrecompManager.stamp(ShaderPrecompManager.Driver(emptyMap(), "a"), emptyMap(), dir, files)
+        val game = ShaderPrecompManager.Game(dir.name, "game", dir, files, emptyMap(), stamp)
+        val flag = AtomicBoolean()
+        assertEquals(2, ShaderPrecompManager.replayPending(game, flag) { 2 })
+        assertEquals("", ShaderPrecompManager.readStamp(dir))
+        assertEquals(ShaderPrecompManager.PARTIAL_EXIT, ShaderPrecompManager.replayPending(game, flag) {
+            assertEquals(listOf(files.last()), it)
+            flag.set(true)
+            0
+        })
+        assertEquals("", ShaderPrecompManager.readStamp(dir))
+        assertEquals(ShaderPrecompManager.PARTIAL_EXIT, ShaderPrecompManager.replayPending(game, flag) { error("cancelled") })
     }
 
     @Test fun gamesWithoutTheirOwnLaunchBorrowTheNewestSingleFileLaunch() {
