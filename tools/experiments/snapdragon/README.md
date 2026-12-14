@@ -1,11 +1,24 @@
 # Snapdragon 2× and the local frame limit
 
-The Adreno option in the in-game Frame generation page predicts one extra
-image from the previous and current real frames. It uses the Android Vulkan
-driver's optical flow queue independently of the Linux game's ICD. This is
-DroidDeck extrapolation using VK_NV_optical_flow. No proprietary AFME version
-is assumed. The GLES extrapolation path on the test tablet returned incorrect
-colors even for a stationary image.
+The Adreno option in the in-game Frame generation page inserts a midpoint
+between consecutive real frames. The first real frame seeds history. Each
+following frame B supplies an optical-flow pair with the previous frame A.
+The layer displays A, then the midpoint, then B. The Android Vulkan driver
+runs two VK_NV_optical_flow sessions independently of the Linux game's ICD.
+DroidDeck implements reconstruction. No proprietary AFME version is assumed.
+
+At 1080p, both color images stay at full resolution. The motion estimator
+uses 960×544 luma images and two 120×68 vector fields. A 480×272 pass checks
+the projected endpoints in both fields and scores the luma match. The final
+pass checks color agreement and stationary detail per pixel. These checks
+can miss translucent UI and thin geometry. There is no game-provided depth,
+motion or UI mask. A scene cut holds A for the extra refresh interval.
+A busy GPU or a missing output buffer skips the midpoint. An incompatible
+driver falls back to real frames.
+
+At 30 FPS, placing B after its midpoint schedules B about 16.7 ms later
+than placing B first. The pacing logic can also reserve one panel refresh
+for GPU work. Measure input latency separately from presentation cadence.
 
 The engine requires a compatible Qualcomm driver, SDR, a fullscreen game
 layer, Zero-copy presentation and enough panel refreshes. The game renders its
@@ -22,20 +35,45 @@ four refreshes per native image and two per image with 2×. A game that misses
 its budget will still miss deadlines. A display without a matching multiple
 cannot show all pictures for equal numbers of refreshes.
 
-## Hardware probe
+## Build the shaders
 
-From the repository root on macOS with the pinned Android NDK, select the
-target tablet using ANDROID_SERIAL and set NDK to the NDK directory. On Linux
-replace darwin-x86_64 with linux-x86_64.
+Run from the repository root with NDK set to the pinned Android NDK.
+On Linux replace darwin-x86_64 with linux-x86_64.
 
 ```sh
 set -eu
 src=app/src/main/cpp/waylandcomp/src
 tmp=$(mktemp -d)
-for stage in luma predict; do
+for stage in luma cut resolve interpolate; do
     "$NDK/shader-tools/darwin-x86_64/glslc" -O -mfmt=c \
         "$src/snapdragon_$stage.comp" -o "$tmp/snapdragon_$stage.inc"
 done
+```
+
+## Reconstruction replay on the host
+
+Set VULKAN_LIBRARY to a Vulkan loader or a SwiftShader library exporting
+vkGetInstanceProcAddr. These tests supply known forward and reverse vectors,
+independently of Adreno motion estimation. The replay runs the production
+cut, resolve and interpolate shaders. It checks the foreground mask across
+the full output, including horizontal and vertical movement, independently
+moving foreground, four-pixel light and dark overlays, and verifies the
+scene-cut flag and exact fallback colors for a cut and invalid vectors.
+
+```sh
+inc="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/include"
+ln -s "$inc/vulkan" "$tmp/vulkan"
+ln -s "$inc/vk_video" "$tmp/vk_video"
+clang++ -std=c++20 -O2 -Wall -Werror -I"$tmp" tools/experiments/snapdragon/replay.cpp -ldl -o "$tmp/replay"
+"$tmp/replay" "$VULKAN_LIBRARY"
+```
+
+## Hardware probe
+
+Select the target using ANDROID_SERIAL. This probe exercises both optical
+flow sessions and the actual Android hardware buffers.
+
+```sh
 "$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android29-clang++" \
     -std=c++20 -O2 -Wall -Werror -I"$src" -I"$tmp" "$src/snapdragon_fg.cpp" \
     tools/experiments/snapdragon/probe.cpp -lvulkan -landroid -static-libstdc++ -o "$tmp/probe"
@@ -46,9 +84,12 @@ adb shell "$remote"
 ```
 
 Exit 2 means the capability check failed. The probe asserts static RGBA
-preservation and an extrapolated translation near 24 pixels from two frames
+preservation and a midpoint translation near 8 pixels from two frames
 at 0 and 16 pixels. It checks two levels of detail and waits for both GPU
-fences. Its 60-frame timing excludes the game and display.
+fences. A textured foreground shifts 32 pixels over a static background
+with a fixed dark stripe on top. The stripe must survive and the foreground
+mask must beat repeating an endpoint. The 60-frame timing excludes the game
+and display.
 
 ## Reproduce in a running game
 
@@ -81,12 +122,20 @@ jq '.sampledPresents | del(.intervalsNs)' native.json generated.json
 ```
 
 Check historyGaps and refreshPeriodsNs before interpreting the series.
-The sampled game layer includes predictions. Compare its distribution with
+The sampled game layer includes generated images. Compare its distribution with
 DroidDeckWayland's real scene count, including short intervals after a missed
 deadline. A Vulkan submission time measures CPU work. It cannot establish GPU
 completion, input-to-photon latency or the game's real rendering rate.
 
-## Lenovo TB323FU observation
+For visual validation, check high-contrast silhouettes against moving foliage,
+stationary subtitles and HUD, direction changes and hard cuts. Inspect
+consecutive real and generated images. A cadence pass alone does not
+establish image quality.
+
+## Historical Lenovo TB323FU observation with the retired extrapolator
+
+These results apply to commit `9f5485d74`. They predate bidirectional
+interpolation. No new device timings have been collected for this path.
 
 On 2026-12-14 Ghost of Tsushima reported a 1920×1080 game resolution and
 backbuffer, Lowest preset, VSync off, no upscaler, no dynamic resolution and

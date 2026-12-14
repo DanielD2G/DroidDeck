@@ -67,7 +67,7 @@ static int measure(AHardwareBuffer *buf, bool flat) {
     }
     assert(!AHardwareBuffer_unlock(buf, nullptr));
     if (!flat) assert(error < 16 && error < real / 2);
-    if (!flat) printf("translation=%d px (expected 24), MAE=%.2f, MAE vs repeat=%.2f\n", best, error, real);
+    if (!flat) printf("translation=%d px (expected 8), MAE=%.2f, MAE vs repeat=%.2f\n", best, error, real);
     return best;
 }
 
@@ -84,6 +84,47 @@ static int frame(AHardwareBuffer *source, AHardwareBuffer *next) {
     waitFor(ready);
     waitFor(extra);
     return made;
+}
+
+static void checkLayers(AHardwareBuffer **buf) {
+    snapdragon_reset();
+    for (int i = 0; i < 2; ++i) {
+        AHardwareBuffer_Desc desc;
+        AHardwareBuffer_describe(buf[i], &desc);
+        void *data;
+        assert(!AHardwareBuffer_lock(buf[i], AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &data));
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                int local = x - 800 - 32 * i;
+                bool foreground = local >= 0 && local < 192;
+                bool hud = x >= 884 && x < 888;
+                unsigned c = hud ? 0 : foreground ? 160 + pattern(local, y) / 3 : 16 + pattern(x, y) / 3;
+                ((uint32_t *)data)[y * desc.stride + x] = 0xff000000 | c * 0x010101;
+            }
+        }
+        assert(!AHardwareBuffer_unlock(buf[i], nullptr));
+        assert(frame(buf[i], buf[2]) == i);
+    }
+    AHardwareBuffer_Desc desc;
+    AHardwareBuffer_describe(buf[2], &desc);
+    void *data;
+    assert(!AHardwareBuffer_lock(buf[2], AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &data));
+    int error = 0, repeat = 0, lost = 0;
+    for (int y = 32; y < h - 32; ++y) {
+        for (int x = 760; x < 1060; ++x) {
+            unsigned c = ((uint32_t *)data)[y * desc.stride + x] & 255;
+            if (x >= 884 && x < 888) {
+                lost += c > 15;
+                continue;
+            }
+            bool target = x >= 816 && x < 1008;
+            error += (c > 127) != target;
+            repeat += (x >= 800 && x < 992) != target;
+        }
+    }
+    assert(!AHardwareBuffer_unlock(buf[2], nullptr));
+    printf("foreground mask errors=%d vs repeat=%d, lost HUD pixels=%d\n", error, repeat, lost);
+    assert(error < repeat && lost == 0);
 }
 
 int main() {
@@ -114,8 +155,9 @@ int main() {
         assert(frame(buf[0], buf[2]) == 0);
         assert(frame(buf[1], buf[2]) == 1);
         int shift = measure(buf[2], false);
-        assert(shift >= 23 && shift <= 25);
+        assert(shift >= 7 && shift <= 9);
     }
+    checkLayers(buf);
     double times[60];
     for (int i = 0; i < 60; ++i) {
         start = ms();

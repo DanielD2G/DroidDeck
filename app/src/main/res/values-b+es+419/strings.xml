@@ -4277,7 +4277,7 @@
     <string name="frame_gen_engine">Motor</string>
     <string name="frame_gen_use_global">Usar el ajuste global</string>
     <string name="frame_gen_snapdragon">Snapdragon 2×</string>
-    <string name="snapdragon_hint">Adreno predice un fotograma después de cada fotograma real. Requiere pantalla completa, SDR y presentación sin copia.</string>
+    <string name="snapdragon_hint">Adreno intercala una imagen entre dos fotogramas reales. Puede aumentar la latencia. Requiere pantalla completa, SDR y presentación sin copia.</string>
     <string name="snapdragon_unavailable">Este dispositivo no ofrece flujo óptico Adreno compatible. Solo se mostrarán fotogramas reales.</string>
     <string name="snapdragon_failed">Falló la generación de Adreno. Se muestran fotogramas reales. Vuelve a seleccionar el motor para reintentar.</string>
     <string name="snapdragon_waiting">Se necesita un juego SDR en pantalla completa, presentación sin copia y una frecuencia de pantalla que admita el doble de fotogramas.</string>

@@ -12,8 +12,14 @@ namespace {
 constexpr uint32_t lumaCode[] =
 #include "snapdragon_luma.inc"
 ;
-constexpr uint32_t predictCode[] =
-#include "snapdragon_predict.inc"
+constexpr uint32_t cutCode[] =
+#include "snapdragon_cut.inc"
+;
+constexpr uint32_t resolveCode[] =
+#include "snapdragon_resolve.inc"
+;
+constexpr uint32_t interpolateCode[] =
+#include "snapdragon_interpolate.inc"
 ;
 constexpr VkFormat rgba = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkFormat vectors = VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -97,39 +103,43 @@ struct Engine : Adapter {
     PFN_vkDestroyOpticalFlowSessionNV destroySession{};
     PFN_vkBindOpticalFlowSessionImageNV bind{};
     PFN_vkCmdOpticalFlowExecuteNV execute{};
-    VkOpticalFlowSessionNV session{};
+    VkOpticalFlowSessionNV sessions[2]{};
     VkCommandPool pool{};
     VkCommandBuffer cmd{}, snapshotCmd{};
     PFN_vkImportSemaphoreFdKHR importFd{};
     PFN_vkGetSemaphoreFdKHR getFd{};
-    VkSemaphore producer{}, original{}, predicted{};
+    VkSemaphore producer{}, original{}, midpoint{};
     bool pending{};
     VkFence fence{};
     VkDescriptorSetLayout setLayout{};
     VkDescriptorPool descriptors{};
     VkDescriptorSet set{};
     VkPipelineLayout layout{};
-    VkPipeline luma{}, predict{};
+    VkPipeline luma{}, cut{}, resolve{}, interpolate{};
     VkSampler sampler{};
-    Image cache[8], gray[2], flow, output, snapshot;
+    Image cache[8], gray[2], flow[2], output, snapshot[2], cutMask, motion;
     uint32_t cursor{}, width{}, height{}, lw{}, lh{};
     bool history{};
 
     ~Engine() {
         if (!dev) return;
         vkDeviceWaitIdle(dev);
-        if (session) destroySession(dev, session, nullptr);
+        for (auto s : sessions) if (s) destroySession(dev, s, nullptr);
         for (auto &i : cache) i.release(dev);
         for (auto &i : gray) i.release(dev);
-        flow.release(dev);
+        for (auto &i : flow) i.release(dev);
         output.release(dev);
-        snapshot.release(dev);
+        for (auto &i : snapshot) i.release(dev);
+        cutMask.release(dev);
+        motion.release(dev);
         vkDestroySemaphore(dev, producer, nullptr);
         vkDestroySemaphore(dev, original, nullptr);
-        vkDestroySemaphore(dev, predicted, nullptr);
+        vkDestroySemaphore(dev, midpoint, nullptr);
         vkDestroyFence(dev, fence, nullptr);
         vkDestroyCommandPool(dev, pool, nullptr);
-        vkDestroyPipeline(dev, predict, nullptr);
+        vkDestroyPipeline(dev, interpolate, nullptr);
+        vkDestroyPipeline(dev, resolve, nullptr);
+        vkDestroyPipeline(dev, cut, nullptr);
         vkDestroyPipeline(dev, luma, nullptr);
         vkDestroyPipelineLayout(dev, layout, nullptr);
         vkDestroyDescriptorPool(dev, descriptors, nullptr);
@@ -147,7 +157,7 @@ struct Engine : Adapter {
         ci.extent = {w, h, 1};
         ci.mipLevels = ci.arrayLayers = 1;
         ci.samples = VK_SAMPLE_COUNT_1_BIT;
-        ci.usage = buffer || &dst == &snapshot ?
+        ci.usage = buffer || &dst == &snapshot[0] || &dst == &snapshot[1] ?
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT :
             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         CHECK(vkCreateImage(dev, &ci, nullptr, &dst.handle));
@@ -244,7 +254,7 @@ struct Engine : Adapter {
             VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
         sem.pNext = &exportable;
         CHECK(vkCreateSemaphore(dev, &sem, nullptr, &original));
-        CHECK(vkCreateSemaphore(dev, &sem, nullptr, &predicted));
+        CHECK(vkCreateSemaphore(dev, &sem, nullptr, &midpoint));
         VkOpticalFlowSessionCreateInfoNV oc{VK_STRUCTURE_TYPE_OPTICAL_FLOW_SESSION_CREATE_INFO_NV};
         oc.width = lw;
         oc.height = lh;
@@ -252,10 +262,12 @@ struct Engine : Adapter {
         oc.flowVectorFormat = vectors;
         oc.outputGridSize = VK_OPTICAL_FLOW_GRID_SIZE_8X8_BIT_NV;
         oc.performanceLevel = VK_OPTICAL_FLOW_PERFORMANCE_LEVEL_FAST_NV;
-        CHECK(createSession(dev, &oc, nullptr, &session));
+        for (auto &s : sessions) CHECK(createSession(dev, &oc, nullptr, &s));
         for (auto &g : gray) if (!image(g, lw, lh, VK_FORMAT_R8_UNORM)) return false;
-        if (!image(flow, lw / 8, lh / 8, vectors) || !image(output, w, h, rgba) ||
-            !image(snapshot, w, h, rgba)) return false;
+        for (auto &v : flow) if (!image(v, lw / 8, lh / 8, vectors)) return false;
+        for (auto &c : snapshot) if (!image(c, w, h, rgba)) return false;
+        if (!image(motion, lw / 2, lh / 2, vectors) || !image(output, w, h, rgba) ||
+            !image(cutMask, 1, 1, VK_FORMAT_R8_UNORM)) return false;
         VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, family};
         CHECK(vkCreateCommandPool(dev, &pc, nullptr, &pool));
         VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
@@ -267,25 +279,29 @@ struct Engine : Adapter {
         sc.magFilter = sc.minFilter = VK_FILTER_LINEAR;
         sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         CHECK(vkCreateSampler(dev, &sc, nullptr, &sampler));
-        VkDescriptorSetLayoutBinding slots[6]{};
-        for (uint32_t i = 0; i < 6; i++)
+        VkDescriptorSetLayoutBinding slots[bindingCount]{};
+        for (uint32_t i = 0; i < bindingCount; i++)
             slots[i] = {i, descriptor(i), 1, VK_SHADER_STAGE_COMPUTE_BIT};
-        VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 6, slots};
+        VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, bindingCount, slots};
         CHECK(vkCreateDescriptorSetLayout(dev, &sl, nullptr, &setLayout));
-        VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
+        VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, bindingCount - 4}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4}};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1, 2, sizes};
         CHECK(vkCreateDescriptorPool(dev, &dp, nullptr, &descriptors));
         VkDescriptorSetAllocateInfo sa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, descriptors, 1, &setLayout};
         CHECK(vkAllocateDescriptorSets(dev, &sa, &set));
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &setLayout};
         CHECK(vkCreatePipelineLayout(dev, &pl, nullptr, &layout));
-        if (!pipeline(lumaCode, sizeof(lumaCode), &luma) || !pipeline(predictCode, sizeof(predictCode), &predict)) return false;
-        droiddeck_log("framegen", "Snapdragon 2x: system Adreno VK_NV_optical_flow, R8 %ux%u, output %ux%u", lw, lh, w, h);
+        if (!pipeline(lumaCode, sizeof(lumaCode), &luma) || !pipeline(cutCode, sizeof(cutCode), &cut) ||
+            !pipeline(resolveCode, sizeof(resolveCode), &resolve) ||
+            !pipeline(interpolateCode, sizeof(interpolateCode), &interpolate)) return false;
+        droiddeck_log("framegen", "Snapdragon 2x: bidirectional Adreno VK_NV_optical_flow, R8 %ux%u, output %ux%u", lw, lh, w, h);
         return true;
     }
 
+    static constexpr uint32_t bindingCount = 12;
+
     static VkDescriptorType descriptor(uint32_t i) {
-        return i == 1 || i == 4 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        return i == 1 || i == 4 || i == 8 || i == 10 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     }
 
     void barrier(Image &i, VkImageLayout old, VkAccessFlags src, VkAccessFlags dst,
@@ -313,46 +329,59 @@ struct Engine : Adapter {
         Image *dst = history && next ? acquire(next, src) : nullptr;
         if (!src || (history && next && !dst)) return false;
         if (dst) {
-            CHECK(bind(dev, session, VK_OPTICAL_FLOW_SESSION_BINDING_POINT_INPUT_NV, gray[0].view, general));
-            CHECK(bind(dev, session, VK_OPTICAL_FLOW_SESSION_BINDING_POINT_REFERENCE_NV, gray[1].view, general));
-            CHECK(bind(dev, session, VK_OPTICAL_FLOW_SESSION_BINDING_POINT_FLOW_VECTOR_NV, flow.view, general));
+            // This driver reports displacement from REFERENCE to INPUT.
+            for (unsigned i = 0; i < 2; ++i) {
+                CHECK(bind(dev, sessions[i], VK_OPTICAL_FLOW_SESSION_BINDING_POINT_INPUT_NV, gray[1-i].view, general));
+                CHECK(bind(dev, sessions[i], VK_OPTICAL_FLOW_SESSION_BINDING_POINT_REFERENCE_NV, gray[i].view, general));
+                CHECK(bind(dev, sessions[i], VK_OPTICAL_FLOW_SESSION_BINDING_POINT_FLOW_VECTOR_NV, flow[i].view, general));
+            }
         }
-        Image *images[] = {&snapshot, &gray[1], &gray[0], &flow, &output, &gray[1]};
-        VkDescriptorImageInfo info[6]{};
-        VkWriteDescriptorSet writes[6]{};
-        for (uint32_t j = 0; j < 6; j++) {
+        Image *images[] = {&snapshot[1], &gray[1], &gray[0], &flow[0], &output, &gray[1],
+                           &snapshot[0], &flow[1], &cutMask, &cutMask, &motion, &motion};
+        static_assert(sizeof(images) / sizeof(*images) == bindingCount);
+        VkDescriptorImageInfo info[bindingCount]{};
+        VkWriteDescriptorSet writes[bindingCount]{};
+        for (uint32_t j = 0; j < bindingCount; j++) {
             info[j] = {sampler, images[j]->view, general};
             writes[j] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, j, 0, 1, descriptor(j), &info[j]};
         }
-        vkUpdateDescriptorSets(dev, 6, writes, 0, nullptr);
+        vkUpdateDescriptorSets(dev, bindingCount, writes, 0, nullptr);
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         // Release the producer image to the panel as soon as the private copy is complete.
         std::swap(cmd, snapshotCmd);
         CHECK(vkResetCommandBuffer(cmd, 0));
         CHECK(vkBeginCommandBuffer(cmd, &begin));
         barrier(*src, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_READ_BIT, VK_QUEUE_FAMILY_FOREIGN_EXT, family);
-        barrier(snapshot, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+        barrier(snapshot[1], VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
         VkImageCopy rect{};
         rect.srcSubresource = rect.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         rect.extent = {width, height, 1};
-        vkCmdCopyImage(cmd, src->handle, general, snapshot.handle, general, 1, &rect);
+        vkCmdCopyImage(cmd, src->handle, general, snapshot[1].handle, general, 1, &rect);
         barrier(*src, general, VK_ACCESS_TRANSFER_READ_BIT, 0, family, VK_QUEUE_FAMILY_FOREIGN_EXT);
         CHECK(vkEndCommandBuffer(cmd));
         std::swap(cmd, snapshotCmd);
         CHECK(vkResetCommandBuffer(cmd, 0));
         CHECK(vkBeginCommandBuffer(cmd, &begin));
-        barrier(snapshot, general, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        barrier(snapshot[1], general, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
         barrier(gray[1], VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_SHADER_WRITE_BIT);
         dispatch(luma, lw, lh);
         barrier(gray[1], general, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT);
         if (dst) {
-            barrier(flow, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_MEMORY_WRITE_BIT);
             VkOpticalFlowExecuteInfoNV ex{VK_STRUCTURE_TYPE_OPTICAL_FLOW_EXECUTE_INFO_NV};
             ex.flags = VK_OPTICAL_FLOW_EXECUTE_DISABLE_TEMPORAL_HINTS_BIT_NV;
-            execute(cmd, session, &ex);
-            barrier(flow, general, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+            for (unsigned i = 0; i < 2; ++i) {
+                barrier(flow[i], VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_MEMORY_WRITE_BIT);
+                execute(cmd, sessions[i], &ex);
+                barrier(flow[i], general, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+            }
+            barrier(cutMask, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_SHADER_WRITE_BIT);
+            dispatch(cut, 16, 8);
+            barrier(cutMask, general, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+            barrier(motion, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_SHADER_WRITE_BIT);
+            dispatch(resolve, lw / 2, lh / 2);
+            barrier(motion, general, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
             barrier(output, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_SHADER_WRITE_BIT);
-            dispatch(predict, width, height);
+            dispatch(interpolate, width, height);
             barrier(output, general, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             barrier(*dst, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_QUEUE_FAMILY_FOREIGN_EXT, family);
             VkImageCopy copy{};
@@ -382,18 +411,19 @@ struct Engine : Adapter {
         submits[1].commandBufferCount = 1;
         submits[1].pCommandBuffers = &cmd;
         submits[1].signalSemaphoreCount = 1;
-        submits[1].pSignalSemaphores = &predicted;
+        submits[1].pSignalSemaphores = &midpoint;
         CHECK(vkQueueSubmit(queue, 2, submits, fence));
         pending = true;
         int originalFd = -1;
         if (!exportSync(original, &originalFd)) return false;
-        if (!exportSync(predicted, extra)) {
+        if (!exportSync(midpoint, extra)) {
             if (originalFd >= 0) close(originalFd);
             return false;
         }
         if (*ready >= 0) close(*ready);
         *ready = originalFd;
         std::swap(gray[0], gray[1]);
+        std::swap(snapshot[0], snapshot[1]);
         history = true;
         return true;
     }

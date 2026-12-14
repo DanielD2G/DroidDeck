@@ -48,7 +48,7 @@ find_program(SNAPDRAGON_GLSLC glslc HINTS
     "${CMAKE_ANDROID_NDK}/shader-tools/darwin-x86_64"
     "${CMAKE_ANDROID_NDK}/shader-tools/linux-x86_64"
     "${CMAKE_ANDROID_NDK}/shader-tools/windows-x86_64" REQUIRED NO_CMAKE_FIND_ROOT_PATH)
-foreach(stage luma predict)
+foreach(stage luma cut resolve interpolate)
     set(shader "${CMAKE_CURRENT_SOURCE_DIR}/src/snapdragon_${stage}.comp")
     set(header "${CMAKE_CURRENT_BINARY_DIR}/snapdragon_${stage}.inc")
     add_custom_command(OUTPUT "${header}" COMMAND "${SNAPDRAGON_GLSLC}" -O -mfmt=c "${shader}" -o "${header}"

@@ -208,7 +208,26 @@ void AHardwareBuffer_release(AHardwareBuffer *b) {
         free(b);
     }
 }
-void ahb_swapchain_layer_released(void *token, int fd) {}
+static uintptr_t released_token;
+void ahb_swapchain_layer_released(void *token, int fd) { released_token = (uintptr_t)token; }
+
+int layer_send_real(int id, int pooled) {
+    struct layer *l = layer_of(SC_LAYER_GAME);
+    if (pooled) {
+        const int rect[8] = {0, 0, 64, 64, 0, 0, 64, 64};
+        assert(ensure_sc(l) == 0);
+        return present_interpolated(l, id, rect, NULL);
+    }
+    return sc_layer_present_ahb(&g_ahbs[id], 64, 64, -1, (void *)(uintptr_t)id, 64, 64, NULL, NULL, AHB_RGBA8, 1);
+}
+void layer_check_pair(int id, int pooled) {
+    struct layer *l = layer_of(SC_LAYER_GAME);
+    assert(!g_interpolating && g_group_frames == 1 && !g_group_index);
+    assert(l->cur_slot == (pooled ? id : -1));
+    assert((uintptr_t)l->cur_token == (pooled ? 0 : (uintptr_t)id));
+    assert(released_token == (pooled ? 0 : (uintptr_t)(id-1)));
+    assert(!l->slots[0].busy);
+}
 
 void layer_setup(void) {
     api.state = 1;
@@ -235,7 +254,7 @@ void layer_check_limit(void) {
         assert(cadence_target(tick + i % 7 * 1000000LL, earliest, p) == tick);
         assert(g_cadence_gap_ns == p * 4);
     }
-    g_predicting = 1;
+    g_interpolating = 1;
     int64_t base = g_cadence_target_ns + 4 * p;
     for (int i = 0; i < 200; ++i) {
         int64_t tick = base + 4 * i * p;
@@ -243,7 +262,7 @@ void layer_check_limit(void) {
         int64_t aim = cadence_target(tick + jitter, tick + jitter, p + i % 2);
         assert(llabs(aim - tick - p) < 10);
     }
-    g_predicting = 0;
+    g_interpolating = 0;
     int64_t late = g_cadence_target_ns + 7 * p;
     assert(cadence_target(late, late, p) == late);
     g_fps_limit = 60;
@@ -707,7 +726,12 @@ void vkp_framegen_device_lost(void) {}
 void vkp_snapdragon_route(int enabled) {}
 void vkp_snapdragon_shown(int generated) {}
 void snapdragon_reset(void) {}
-int snapdragon_frame(AHardwareBuffer *real, AHardwareBuffer *next, int *ready, int *extra) { return 0; }
+static int make_midpoint;
+int snapdragon_frame(AHardwareBuffer *real, AHardwareBuffer *next, int *ready, int *extra) {
+    assert(next && next != real);
+    *extra = -1;
+    return make_midpoint;
+}
 int vkp_framegen_active(void) { return 1; }
 int vkp_framegen_lsfg_npu(void) { return 1; }
 void vkp_framegen_set_layer_timing(int layer) {}
@@ -1144,6 +1168,31 @@ static void framegen_resize_quarantine(void) {
     assert(present_render(64, 64, &draw) == -1 && submitted == before);
 }
 
+static void test_midpoints(int pooled) {
+    extern int layer_send_real(int id, int pooled);
+    extern void layer_check_pair(int id, int pooled);
+    extern volatile int g_fps_limit;
+    g_fps_limit = 30;
+    tags[LAYER] = 12;
+    tags[LAYER + 1] = 1;
+    tags[LAYER + 2] = 2;
+    tags[LAYER + 3] = 3;
+    auto_complete = 1;
+    assert(layer_send_real(1, pooled) == 0);
+    assert(nshown == 1 && shown[0] == 1);
+    for (int i = 0; i < 4; i++) refresh();
+    make_midpoint = 1;
+    assert(layer_send_real(2, pooled) == 0);
+    assert(nshown == 3 && shown[1] == 12 && shown[2] == 2);
+    assert(close_presents == 0);
+    layer_check_pair(2, pooled);
+    for (int i = 0; i < 4; i++) refresh();
+    make_midpoint = 0;
+    assert(layer_send_real(3, pooled) == 0);
+    assert(nshown == 4 && shown[3] == 3);
+    layer_check_pair(3, pooled);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     const char *name = argv[1];
@@ -1162,6 +1211,8 @@ int main(int argc, char **argv) {
     refresh();
     extern void layer_check_limit(void);
     if (!strcmp(name, "limit")) layer_check_limit();
+    else if (!strcmp(name, "midpoint")) test_midpoints(0);
+    else if (!strcmp(name, "pooled-midpoint")) test_midpoints(1);
     else if (!strcmp(name, "order")) order(1);
     else if (!strcmp(name, "slow-gpu")) order(0);
     else if (!strcmp(name, "mixed")) mixed();

@@ -1,6 +1,6 @@
 <resources>
     <string name="frame_gen_snapdragon">Snapdragon 2×</string>
-    <string name="snapdragon_hint">Snapdragon 2× predicts a frame after each real frame using Adreno optical flow. Requires a full-screen SDR game and Zero-copy presentation.</string>
+    <string name="snapdragon_hint">Adreno interpolates between two real frames. This can add input latency. Requires a full-screen SDR game and Zero-copy presentation.</string>
     <string name="snapdragon_unavailable">This device does not expose compatible Adreno optical flow. Showing real frames only.</string>
     <string name="snapdragon_failed">Adreno could not generate frames. Showing real frames only. Select the engine again to retry.</string>
     <string name="snapdragon_waiting">Waiting for a full-screen SDR game with Zero-copy presentation and room for twice its frame rate.</string>

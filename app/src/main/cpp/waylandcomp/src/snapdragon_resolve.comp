@@ -1,0 +1,75 @@
+#version 450
+layout(local_size_x=16, local_size_y=8) in;
+layout(binding=2) uniform sampler2D previousLuma;
+layout(binding=3) uniform sampler2D forwardFlow;
+layout(binding=5) uniform sampler2D currentLuma;
+layout(binding=7) uniform sampler2D backwardFlow;
+layout(binding=10, rgba16f) writeonly uniform image2D motion;
+
+vec2 block(sampler2D field, vec2 uv) {
+    ivec2 size = textureSize(field, 0);
+    return texelFetch(field, clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1), 0).xy;
+}
+
+bool valid(vec2 m) {
+    return dot(m, m) < 16384.0;
+}
+
+float residual(vec2 a, vec2 b) {
+    return abs(textureLod(previousLuma, a, 0).r - textureLod(currentLuma, b, 0).r);
+}
+
+// XY is displacement in luma pixels. Z is support from both endpoints, W selects the visible endpoint on rejection.
+vec3 evaluate(vec2 uv, vec2 pixel, vec2 m) {
+    if (!valid(m)) return vec3(0);
+    vec2 halfShift = 0.5 * pixel * m;
+    if (any(greaterThan(abs(halfShift), min(uv, 1.0 - uv)))) return vec3(0);
+    vec2 a = uv - halfShift, b = uv + halfShift;
+    vec2 f = block(forwardFlow, a);
+    vec2 r = -block(backwardFlow, b);
+    if (!valid(f) || !valid(r)) return vec3(0);
+    float tolerance = 1.25 + 0.045 * length(m);
+    float drift = max(length(f - m), length(r - m));
+    float confidence = 1.0 - smoothstep(0.35 * tolerance, 1.5 * tolerance, drift);
+    if (confidence == 0.0) return vec3(0);
+    vec2 refine = 0.5 * (f + r);
+    if (distance(f, r) > 0.125) {
+        vec2 sf = textureLod(forwardFlow, a, 0).xy;
+        vec2 sr = -textureLod(backwardFlow, b, 0).xy;
+        if (distance(sf, f) < 0.75 && distance(sr, r) < 0.75 && distance(sf, sr) < distance(f, r))
+            refine = 0.5 * (sf + sr);
+    }
+    vec2 shift = 0.5 * pixel * refine;
+    vec2 d = pixel * vec2(0.75, 0.75);
+    float error = residual(uv - shift, uv + shift)
+                + residual(uv - shift + d, uv + shift + d)
+                + residual(uv - shift - d, uv + shift - d);
+    return vec3(refine, confidence * (1.0 - smoothstep(0.09, 0.54, error)));
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(motion);
+    if (any(greaterThanEqual(p, size))) return;
+    vec2 pixel = 1.0 / vec2(textureSize(previousLuma, 0));
+    vec2 uv = (vec2(p) + 0.5) / vec2(size);
+    vec2 f = block(forwardFlow, uv);
+    vec2 r = -block(backwardFlow, uv);
+    vec3 best = evaluate(uv, pixel, f);
+    if (valid(r) && (!valid(f) || distance(f, r) > 0.125)) {
+        vec3 other = evaluate(uv, pixel, r);
+        if (other.z > best.z) best = other;
+    }
+    if (best.z < 0.5 && valid(f) && valid(r)) {
+        vec2 seed = 0.5 * (f + r);
+        vec2 offset = 0.5 * seed * pixel;
+        vec2 refined = 0.5 * (block(forwardFlow, uv - offset) - block(backwardFlow, uv + offset));
+        vec3 other = evaluate(uv, pixel, refined);
+        if (other.z > best.z) best = other;
+    }
+    float useCurrent = valid(f) && valid(r) && length(f) > length(r) + 0.75 ? 1.0 : 0.0;
+    // The optical-flow block boundary can miss a silhouette by half a block.
+    if (best.z < 0.30 && valid(f) && valid(r) && min(length(f), length(r)) < 0.75)
+        best.xy = useCurrent > 0.5 ? f : r;
+    imageStore(motion, p, vec4(best, useCurrent));
+}
