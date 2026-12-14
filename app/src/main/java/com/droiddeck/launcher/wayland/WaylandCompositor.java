@@ -52,6 +52,8 @@ public final class WaylandCompositor {
     private static volatile long frameIntervalNanos;
     private static volatile long gameFrames;
 
+    public static long lastGameFrameNs() { return lastFrameNanos; }
+
     public static long gameFrameCount() { return gameFrames; }
 
     public static long recentFrameIntervalMs() {

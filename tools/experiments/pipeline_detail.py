@@ -18,7 +18,7 @@ with latch as (
   where p.name='/system/bin/surfaceflinger' and s.name glob 'latchBuffer droiddeck_wayland_game#*'
     and a.name glob 'commit [0-9]*'
 )
-select l.*,c.ts composite_ns,c.dur composite_dur,t.ts + t.dur present_ns,t.present_type
+select l.*,c.ts composite_ns,c.dur composite_dur,t.ts + t.dur present_ns,t.present_type,t.gpu_composition
 from latch l left join slice c on c.name='composite '||l.token and c.track_id=l.track_id
 left join actual_frame_timeline_slice t on t.display_frame_token=l.token
   and t.layer_name is null and t.dur>0 order by l.latch_ns
@@ -46,6 +46,7 @@ def display(window, records, layer, session, uncertainty):
             continue
         by_end[index].append((row, token, number))
     times = []
+    composition = Counter()
     for i, frame in enumerate(window.frames, 1):
         if len(by_end[i]) != 1:
             continue
@@ -68,9 +69,14 @@ def display(window, records, layer, session, uncertainty):
             timelineDeltaNs=end - frame["endBootNs"],
             type=row["present_type"],
         )
+        flag = row.get("gpu_composition")
+        if flag in ("0", "1"):
+            frame["surface"]["gpuComposition"] = flag == "1"
+            composition[flag] += 1
         times.append(end - latch)
     return dict(
         matched=len(times),
+        displayGpuComposition=dict(yes=composition["1"], no=composition["0"], unknown=len(times) - sum(composition.values())),
         unmatched=len(window.frames) - len(times),
         toleranceNs=tolerance,
         latchToPresentMs=turnip_pacing.stats(times) if times else None,

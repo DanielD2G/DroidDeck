@@ -99,6 +99,13 @@ class AgentBridgeProvider : ContentProvider() {
             AgentAccess.requireCommands(context)
             guest(context, JSONObject(request.toString()).put("kind", "exec"), timeoutMs(request, 30.0, 10_000))
         }
+        "lab-adpf" -> {
+            if (!BuildConfig.LAB_ADPF) error("LAB_DISABLED", "Requires a lab build")
+            else {
+                AgentAccess.requireCommands(context)
+                com.droiddeck.launcher.session.LabThreadHints.command(context, request.getString("action"))
+            }
+        }
         "native" -> {
             AgentAccess.requireCommands(context)
             AgentNative.run(context, request, timeoutMs(request, 30.0, 0))

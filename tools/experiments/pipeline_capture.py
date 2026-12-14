@@ -10,6 +10,7 @@ import subprocess
 
 import pipeline_counters
 import pipeline_detail
+import pipeline_uid
 
 HERE = Path(__file__).resolve().parent
 
@@ -42,6 +43,7 @@ data_sources {{ config {{
     ftrace_events: "task/task_newtask"
     ftrace_events: "task/task_rename"
     ftrace_events: "power/gpu_frequency"
+    ftrace_events: "power/gpu_work_period"
     ftrace_events: "power/cpu_frequency"
     atrace_categories: "input"
     atrace_categories: "gfx"
@@ -217,6 +219,14 @@ def capture(args):
         for job in jobs:
             job.result()
     save("thermal-after.json", ctl("thermal"))
+    if not args.control:
+        try:
+            dump = subprocess.check_output(
+                ["adb", "-s", args.serial, "shell", "dumpsys", "SurfaceFlinger"], timeout=8
+            )
+            save("composition-after.json", pipeline_uid.composition(dump.decode(errors="replace")))
+        except (OSError, subprocess.SubprocessError):
+            save("composition-after.json", [])
     screenshot("after")
     after = identity()
     save("after.json", after)

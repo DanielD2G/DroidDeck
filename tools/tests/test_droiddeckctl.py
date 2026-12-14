@@ -385,6 +385,13 @@ class DroiddeckctlTest(FakeAdbTest):
         self.assertEqual("INVALID_NAME", out["error"]["code"])
         self.assertEqual(["access"], [c.get("method") for c in self.calls()])
 
+    def test_lab_adpf_action(self):
+        self.configure({"lab-adpf": {"ok": True, "state": "sampling"}})
+        code, out = self.run_ctl("lab-adpf", "on")
+        self.assertEqual(0, code)
+        self.assertEqual("sampling", out["state"])
+        self.assertEqual({"action": "on"}, self.calls("lab-adpf")[0]["request"])
+
     def test_guest_request_and_check(self):
         self.configure({"guest": {"ok": True, "exitCode": 3, "stdout": {"text": ""}, "stderr": {"text": "nope"}}})
         code, out = self.run_ctl("guest", "--timeout", "7", "--env", "A=1", "--check", "--", "xprop", "-root")

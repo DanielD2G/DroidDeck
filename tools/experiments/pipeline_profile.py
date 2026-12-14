@@ -21,6 +21,7 @@ import pipeline_detail
 import pipeline_replay
 import pipeline_links
 import pipeline_symbols
+import pipeline_uid
 import pipeline_validate
 import turnip_pacing
 import vkd3d_queue
@@ -589,6 +590,9 @@ def analyze(args):
         shift, error = gpu_clock(pre, post)
         lo, hi = max(lo, pre[-1]["endNs"]), min(hi, post[0]["startNs"])
     window = Windows(pacing, offset, lo, hi, diagnostic=args.diagnostic)
+    report["gpuByUid"] = pipeline_uid.attribution(db, pid, window.edges)
+    if args.folder and "composition-after.json" in files:
+        report["compositionAfter"] = read(args.folder / "composition-after.json")
     session = identity["sessionId"] if args.folder else trace.stem
     report["displayLink"] = pipeline_detail.display(
         window, db(pipeline_detail.DISPLAY_SQL), pacing["sampledPresents"]["layer"], session, spread

@@ -446,6 +446,26 @@
         d.turnip.hotspots.slice(0, 10).map((h) => [h.rank + " · " + h.region, h.ms / f.length]),
       );
     }
+    if (d.gpuByUid) {
+      const gpu = box("GPU por UID · actividad registrada por cuadro");
+      if (d.gpuByUid.status !== "observed")
+        add(gpu, "p", "Sin atribución al juego · " + d.gpuByUid.status, "warn");
+      for (const p of d.gpuByUid.periods) {
+        const role = p.uid === d.gpuByUid.gameUid ? " · juego y procesos del mismo UID" :
+          p.uid === 1000 ? " · sistema compartido" : "";
+        add(gpu, "p", "GPU " + p.gpu + " · UID " + p.uid + role + " · " +
+          num(p.lowerMsPerFrame, 3) + "–" + num(p.upperMsPerFrame, 3) + " ms · " + p.count + " períodos");
+      }
+      add(gpu, "p", "El rango refleja los períodos recortados. Puede faltar actividad y varios UID pueden solaparse.");
+      const display = d.displayLink?.displayGpuComposition;
+      if (display)
+        add(gpu, "p", "Cuadros de pantalla vinculados al juego · con composición GPU " + display.yes +
+          " · sin ella " + display.no + " · sin dato " + display.unknown);
+      if (d.compositionAfter?.length) {
+        add(gpu, "h3", "Composición al terminar la captura");
+        for (const layer of d.compositionAfter) add(gpu, "p", layer.layer + " " + layer.row);
+      }
+    }
     const c = box("CPU · funciones, Wine y FEX"),
       cpu = d.cpuFunctions;
     if (cpu) {

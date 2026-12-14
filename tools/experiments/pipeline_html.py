@@ -10,6 +10,8 @@ def render(data):
         "identity",
         "thermal",
         "displayLink",
+        "gpuByUid",
+        "compositionAfter",
         "cpuFunctions",
         "fexSampler",
         "topThreads",

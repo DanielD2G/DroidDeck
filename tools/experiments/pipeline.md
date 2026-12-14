@@ -302,3 +302,47 @@ Game Mode and OEM settings for each window. Compare the same workload phases sep
 gaps or lighter work. A zero cooling state does not exclude other firmware limits. Sampling uses
 ADB and dumpsys at a nominal 250 ms cadence and can perturb the workload. Keep it identical across
 conditions and confirm any gain in gameplay without this sampler.
+
+## Distinguish Android composition from work inside the game UID
+
+A normal capture requests `power/gpu_work_period`. The report and the offline viewer show
+the observed GPU work for each GPU and UID over the same presentation window. The lower and
+upper values put as little or as much active time as possible inside each clipped period.
+They bound the reported records only. A missing event, missing clock conversion or an
+unidentified game UID leaves attribution unavailable. Overlapping periods on the same GPU
+and UID are rejected. Do not add concurrent UIDs or treat the system UID as SurfaceFlinger.
+The game's UID can include Steam, Gamescope and the app itself.
+
+`displayLink.displayGpuComposition` counts the FrameTimeline flags on uniquely matched
+display frames. These describe Android display composition. They cannot rule out an earlier
+Gamescope pass. `composition-after.json` contains the CLIENT and DEVICE rows found in
+SurfaceFlinger after capture, outside the performance window. Empty means unavailable.
+
+## Test performance hints on SM8850 and SM8850P
+
+Build with `DROIDDECK_LAB_ADPF=1` for this experiment only. Keep the same lab APK for
+all blocks. The switch starts off. It requires the existing game thread hints preference
+and agent command permission. It changes neither preferences nor CPU affinity.
+
+Use a stationary, focused, uncapped game with frame generation off. Confirm the panel mode
+and the renderer settings first. Start at or below 41.5 °C and stop at 45 °C or any thermal
+intervention. Set the serial and package as in the capture example above.
+
+```sh
+python3 tools/experiments/adpf_trial.py "$HOME/.local/share/droiddeck-lab/adpf-$(date +%s)" \
+    --serial "$ANDROID_SERIAL" --package "$DROIDDECK_PACKAGE"
+```
+
+The four 10 s captures run in order A B B A. Each B starts a fresh hint session for the
+focused game PID and up to two active VKD3D queue threads. Inspect the recorded TIDs.
+A main-only block cannot establish an effect on the queues. The 30 FPS target is fixed
+for this test. Reports use the elapsed interval per delivered game frame, including any
+waits. This is a proxy for work duration, not a CPU execution measurement. A rejected
+session stops the trial. The worker exits after 30 s, on focus loss or thermal intervention.
+For manual diagnosis use `tools/droiddeckctl lab-adpf status`, `lab-adpf on` and
+`lab-adpf off`. The status includes BOOTTIME, TIDs and the number of reports.
+
+Review each block's policy.json for charging, temperatures and caps. The scene, clocks
+and thermal checks must pass before interpreting trial.json. Check whether the measured
+main-thread clock increased relative to this run's controls. Look for at least 0.75 ms
+saved in **both** orders before testing sustained play at the 30 FPS limit.

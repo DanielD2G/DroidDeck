@@ -148,6 +148,7 @@ android {
         buildConfigField "int", "PR_NUMBER", "${prNumber}"
         buildConfigField "String", "PR_TITLE", "\"${escapeJava(prTitle)}\""
         buildConfigField "String", "BUILD_BRANCH", "\"${escapeJava(buildBranch)}\""
+        buildConfigField "boolean", "LAB_ADPF", (providers.environmentVariable("DROIDDECK_LAB_ADPF").orNull == "1").toString()
         buildConfigField "boolean", "CI_BUILD", "${ciBuild}"
         buildConfigField "boolean", "VELA_NPU_BRIDGE", "${!velaNpuDir.isEmpty()}"
         buildConfigField "String", "RELEASE_SIGNER", "\"${releaseSigner}\""

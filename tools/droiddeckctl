@@ -1766,6 +1766,9 @@ def execute(args: argparse.Namespace, adb: str, serial: str) -> dict:
                                f"{(response.get('stderr') or {}).get('text', '')[-400:]}", "GUEST_EXIT")
         return add_serial(response, serial)
 
+    if command == "lab-adpf":
+        response = provider_call(adb, serial, command, request={"action": args.action})
+        return add_serial(checked(response, "ADPF_FAILED"), serial)
     if command == "native":
         argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
         if not argv:
@@ -2144,6 +2147,8 @@ def build_parser() -> argparse.ArgumentParser:
     guest.add_argument("--check", action="store_true", help="fail unless the command exits 0")
     guest.add_argument("argv", nargs=argparse.REMAINDER)
 
+    adpf = commands.add_parser("lab-adpf", help="control temporary game thread hints on a lab build")
+    adpf.add_argument("action", choices=["on", "off", "status"])
     native = commands.add_parser("native", help="run a command in the rootfs without proot (debugging tools)")
     native.add_argument("--timeout", type=float, default=30)
     native.add_argument("--env", action="append", metavar="KEY=VALUE")

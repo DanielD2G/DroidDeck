@@ -51,6 +51,9 @@ class DetailTest(unittest.TestCase):
         self.assertEqual(0, run([record, record])["matched"])
         self.assertEqual(0, run([dict(record, present_ns="12000")])["matched"])
         self.assertEqual(1, run([record])["matched"])
+        self.assertEqual(1, run([record])["displayGpuComposition"]["unknown"])
+        self.assertEqual(1, run([dict(record, gpu_composition="1")])["displayGpuComposition"]["yes"])
+        self.assertEqual(1, run([dict(record, gpu_composition="0")])["displayGpuComposition"]["no"])
         self.assertEqual("session/droiddeck_wayland_game#3/45", self.window.frames[0]["displayId"])
 
     def test_counter_guard(self):

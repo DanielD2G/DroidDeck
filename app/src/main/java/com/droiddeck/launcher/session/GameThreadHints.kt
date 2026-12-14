@@ -45,6 +45,7 @@ object GameThreadHints {
 
     @Synchronized
     fun stop() {
+        if (com.droiddeck.launcher.BuildConfig.LAB_ADPF) LabThreadHints.stop()
         worker?.interrupt()
         worker = null
     }
