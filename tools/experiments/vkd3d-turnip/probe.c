@@ -72,6 +72,7 @@ static void record(VkDevice device, unsigned family, VkPipeline pipeline, VkPipe
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     const int packets = getenv("DD_PACKETS") != NULL;
     const int indirect = getenv("DD_INDIRECT") != NULL;
+    const char *grid = packets ? getenv("DD_GRID") : NULL;
     const int count = packets ? 8 : 8192;
     const VkDeviceSize offset = getenv("DD_ALIGNED") ? 65536 : 65540;
     for (int pass = 0; pass < (packets ? 1 : 21); pass++) {
@@ -83,8 +84,12 @@ static void record(VkDevice device, unsigned family, VkPipeline pipeline, VkPipe
         for (uint32_t i = 0; i < count; i++) {
             uint32_t pc[4] = {i, 1, 2, 3};
             vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
-            if (indirect)
+            if (grid && !strcmp(grid, "rebind") && i == 4)
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+            if (indirect || (grid && !strcmp(grid, "mixed") && i == 4))
                 vkCmdDispatchIndirect(cmd, buffer, offset);
+            else if (grid && !strcmp(grid, "change"))
+                vkCmdDispatch(cmd, 1 + (i & 1), 1, 1);
             else
                 vkCmdDispatch(cmd, 1, 1, 1);
         }

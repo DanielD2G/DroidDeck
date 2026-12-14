@@ -1285,3 +1285,26 @@ See [the capture procedure](../pipeline.md). Compare the recorded driver
 hash against the installed library. Keep the save, resolution, clock
 range and capture settings constant. Inspect per-pass timings separately
 from presentation rate and repeat with the order reversed before promoting.
+
+### A8xx direct dispatch grid reuse
+
+`turnip-grid.patch` applies to the Linux 60a058d Mesa tree with square and
+indirect parameters. Experimental only. Compare clean and patched builds
+with the existing grid.comp and the Adreno 840 DRM shim. Rebuild the PM4
+reader using build_probe.py separately for each build before running it.
+The two command-buffer structures differ. Mixing readers and libraries can
+produce an empty stream.
+
+Set DD_PACKETS=1 and DD_RECORD=1 and run `probe grid.comp.spv 0:7` for each
+DD_GRID value. All cases must keep eight dispatches. Expect eight grid and
+WGE writes in the control and the following counts in the patched driver.
+
+| DD_GRID | Grid writes | Direct | Indirect |
+| --- | ---: | ---: | ---: |
+| same | 1 | 8 | 0 |
+| mixed | 3 | 7 | 1 |
+| change | 8 | 8 | 0 |
+| rebind | 2 | 8 | 0 |
+
+Use barriers/chain.c in warm mode to check dependent work and compare GPU
+time by clock. The PM4 reduction alone does not establish an FPS gain.
