@@ -267,3 +267,29 @@ Use [the Turnip geometry experiment](gpu_replay/README.md) with
 `tools/droiddeck-profile vertex`. It checks the captured vertex binary, renders indexed draws
 on the device and compares candidates in forward and reverse order. The optional clock trace
 filters individual submissions. This diagnostic stage has no game frame rate.
+
+## Separate foreground policy from GPU cost
+
+For a standalone workload, capture Android clocks and cooling state without starting Steam.
+Use a fresh output directory per condition. Run the exact same workload under the same UID
+in a second terminal after recording starts. Record its start and end in device CLOCK_BOOTTIME
+nanoseconds. Include a few seconds of trace before and after the test.
+
+```sh
+python3 tools/experiments/gpu_policy.py "$OUT" --serial "$SERIAL" --package "$PACKAGE" --seconds 31
+python3 tools/experiments/gpu_policy.py "$OUT" --report-only --processor "$TRACE_PROCESSOR" --windows "$OUT/windows.json"
+```
+
+The package selects the Android Game Mode query. Foreground packages are recorded separately.
+The optional windows file contains ordered, disjoint [start, end) pairs, for example
+`[[10000000000,12000000000],[13000000000,15000000000]]`. Omit it for the entire sampling
+interval. Only fully enclosed telemetry samples count. GPU residency uses time between adjacent
+Perfetto frequency events, clipped to the windows. Keys are kHz. Missing coverage stays unknown.
+CPU policy values are ceilings in kHz, temperatures are °C, cooling states are unitless.
+The raw sensor map in policy.json retains device IDs and maximum cooling states.
+
+Alternate the two foreground conditions in ABBA order. Check focus, missing samples, temperature,
+Game Mode and OEM settings for each window. Compare the same workload phases separately from idle
+gaps or lighter work. A zero cooling state does not exclude other firmware limits. Sampling uses
+ADB and dumpsys at a nominal 250 ms cadence and can perturb the workload. Keep it identical across
+conditions and confirm any gain in gameplay without this sampler.
