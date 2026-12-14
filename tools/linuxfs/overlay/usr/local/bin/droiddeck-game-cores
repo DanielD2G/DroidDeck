@@ -12,6 +12,8 @@ STEAM_CLIENT = 769
 FITS = 0.9
 FULL = 0.9
 FULL_SAMPLES = 2
+QUEUED_PER_CORE = 0.25
+ACTIVE_SHARE = 0.01
 RETRY_AFTER = 60.0
 RETRY_LIMIT = 960.0
 TOP_ENTER = 0.3
@@ -19,6 +21,7 @@ TOP_LEAVE = 0.1
 TOP_THREADS = 2
 ALL = "all"
 TOP = "top"
+SPREAD = "spread"
 
 
 def log(message):
@@ -36,7 +39,14 @@ def read_stat(proc, pid, tid):
     try:
         line = (proc / str(pid) / "task" / str(tid) / "stat").read_text()
         fields = line[line.rindex(")") + 2:].split()
-        return int(fields[11]) + int(fields[12]), int(fields[36])
+        return int(fields[11]) + int(fields[12]), int(fields[36]), int(fields[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def runnable_wait(proc, pid, tid):
+    try:
+        return int((proc / str(pid) / "task" / str(tid) / "schedstat").read_text().split()[1])
     except (OSError, ValueError, IndexError):
         return None
 
@@ -91,8 +101,11 @@ class Placer:
         self.mode = None
         self.top = set()
         self.ticks = {}
+        self.waits = {}
+        self.queued = 0.0
         self.sampled = None
         self.full = 0
+        self.crowded = 0
         self.retry = None
         self.wait = RETRY_AFTER
         self.servers = []
@@ -127,6 +140,8 @@ class Placer:
         seconds = None if self.sampled is None else now - self.sampled
         self.sampled = now
         ticks = {}
+        waits = {}
+        self.queued = 0.0
         shares = {}
         demand = 0.0
         fast_speed = max(self.speed(cpu) for cpu in self.fast) or 1
@@ -135,29 +150,46 @@ class Placer:
                 stat = read_stat(self.proc, pid, tid)
                 if stat is None:
                     continue
-                ticks[tid] = stat[0]
+                ticks[tid] = stat
                 before = self.ticks.get(tid)
-                if before is None or not seconds or seconds <= 0:
+                if before is None or before[2] != stat[2] or not seconds or seconds <= 0:
                     continue
-                share = (stat[0] - before) / self.hz / seconds
+                share = (stat[0] - before[0]) / self.hz / seconds
+                # CPU ticks exclude time spent runnable behind another game thread.
+                if self.mode == ALL and pid == self.pid and share >= ACTIVE_SHARE:
+                    delay = runnable_wait(self.proc, pid, tid)
+                    if delay is not None:
+                        waits[tid] = delay
+                        delta = (delay - self.waits.get(tid, delay)) / 1e9
+                        if 0 < delta <= seconds:
+                            self.queued += delta / seconds
                 weight = 1.0 if stat[1] in self.fast else min(1.0, (self.speed(stat[1]) or fast_speed) / fast_speed)
                 demand += share * weight
                 if pid == self.pid:
                     shares[tid] = share
         self.ticks = ticks
+        self.waits = waits
         return (demand, shares) if seconds else None
 
-    def choose(self, demand):
+    def choose(self, demand, shares):
         room = len(self.fast)
         now = self.clock()
         if self.mode == ALL:
             self.full = self.full + 1 if demand >= FULL * room else 0
+            self.crowded = self.crowded + 1 if self.queued >= QUEUED_PER_CORE * room else 0
             if self.full >= FULL_SAMPLES:
-                self.full = 0
+                self.full = self.crowded = 0
                 self.retry = now + self.wait
                 self.wait = min(self.wait * 2, RETRY_LIMIT)
                 return TOP
+            if self.crowded >= FULL_SAMPLES:
+                self.full = self.crowded = 0
+                self.retry = now + RETRY_AFTER
+                return SPREAD
             return ALL
+        if self.mode == SPREAD and demand < FULL * room:
+            if now < self.retry or sum(share >= ACTIVE_SHARE for share in shares.values()) > room:
+                return SPREAD
         if demand <= FITS * room and (self.retry is None or now >= self.retry):
             return ALL
         return TOP
@@ -197,7 +229,7 @@ class Placer:
         if sampled is None:
             return
         demand, shares = sampled
-        mode = self.choose(demand)
+        mode = self.choose(demand, shares)
         if mode == TOP:
             self.top = pick_top(self.top, shares, min(TOP_THREADS, len(self.fast)))
         else:
@@ -212,7 +244,8 @@ class Placer:
             cores = ",".join(str(cpu) for cpu in sorted(self.fast))
             self.report(f"game {pid} needs {demand:.2f} fast cores: " + (
                 f"the whole game and wineserver on {cores}" if mode == ALL
-                else f"only its busiest threads on {cores}"))
+                else f"only its busiest threads on {cores}" if mode == TOP
+                else "runnable queue pressure, using all selected cores"))
 
     def release(self):
         if self.allowed is not None:

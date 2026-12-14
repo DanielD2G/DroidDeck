@@ -753,6 +753,15 @@ dd_xprop_set_all() {
   done
   [ "$ok" = 1 ]
 }
+dd_limit_steam_height() {
+  local height=${DD_STEAM_MAX_HEIGHT:-} atom=GAMESCOPE_STEAM_MAX_HEIGHT
+  [[ $height =~ ^[1-9][0-9]{2,4}$ && ${DD_HEIGHT:-} =~ ^[1-9][0-9]{2,4}$ ]] || return 0
+  (( height >= 720 && height < DD_HEIGHT )) || return 0
+  [ -z "${DD_DESKTOP:-}" ] && [ "${DD_STEAM_UI:-}" != desktop ] && [ -n "${DISPLAY:-}" ] || return 0
+  xprop -root "$atom" 2>/dev/null | grep -q '= ' && return 0
+  xprop -root -f "$atom" 32c -set "$atom" "$height" 2>/dev/null ||
+    echo "== steam: could not limit the client height to $height"
+}
 dd_stretch_game_screen() {
   local idx w h super
   IFS=', ' read -r idx w h super <<<"$1"
@@ -860,6 +869,7 @@ case $mode in
     export MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1
     export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_DISABLE_UTILITY_SANDBOX=1
     export MOZ_SHM_NO_SEALS=1
+    dd_limit_steam_height
     steam_x64=0
     [ "${DD_STEAM_CLIENT_ARCH:-}" = x86_64 ] && steam_x64=1
     steam_cef_gpu=1
@@ -1156,10 +1166,45 @@ case $mode in
         }
         dd_pid_key() {
           local _s
-          _dd_key=$1
+          _dd_key=$1 _dd_major=
           read -r _s 2>/dev/null < "/proc/$1/stat" || return 0
           set -- ${_s##*) }
-          _dd_key=$_dd_key.${20:-}
+          _dd_key=$_dd_key.${20:-} _dd_major=${10:-}
+        }
+        dd_session_refaults() {
+          local _p=${_dd_session[0]:-} _field _value _unit _swap= _dt _faults _back _limit
+          local _previous=$_dd_hot_key
+          _dd_hot_key=
+          # Android can hide /proc/vmstat from the guest while allowing per-process counters.
+          [ "${_dd_sample_in:--1}" -lt 0 ] && [ "$_dd_game" = 1 ] && [ "$_dd_focus" = 0 ] && [ -n "$_p" ] || return 0
+          dd_pid_key "$_p"
+          [[ $_dd_key =~ ^[0-9]+\.[0-9]+$ && $_dd_major =~ ^[0-9]+$ ]] || return 0
+          while read -r _field _value _unit; do
+            [ "$_field" = VmSwap: ] || continue
+            [[ $_value =~ ^[0-9]+$ && $_unit == kB ]] || return 0
+            _swap=$_value
+            break
+          done 2>/dev/null < "/proc/$_p/status"
+          [ -n "$_swap" ] || return 0
+          _dt=$((SECONDS - _dd_hot_at))
+          if [ "$_previous" != "$_dd_key" ] || [ "$_dt" -ge 6 ] || [ "$_dd_major" -lt "$_dd_hot_major" ]; then
+            _dd_hot_kb=0
+          elif [ "$1" = before ]; then
+            _faults=$(((_dd_major - _dd_hot_major) * _dd_page_kb))
+            _back=$((_dd_hot_swap - _swap))
+            [ "$_back" -le "$_faults" ] || _back=$_faults
+            _dd_hot_kb=$((_dd_hot_kb * (30 - _dt) / 30))
+            [ "$_back" -le 0 ] || _dd_hot_kb=$((_dd_hot_kb + _back))
+            if [ "$_dd_hot_kb" -ge $((_dd_floor / 32)) ] && [ "$_dd_psi" -lt 100 ] &&
+               [ "$_dd_available" -ge $((_dd_floor / 4)) ] &&
+               [ "$_dd_available" -ge $((_dd_hot_available - _dd_floor / 16)) ]; then
+              _limit=$((_dd_floor / 32))
+              [ "$_mode" != 3 ] || _limit=$((_limit * 2))
+              [ "$_cap" -le "$_limit" ] || _cap=$_limit
+            fi
+          fi
+          _dd_hot_key=$_dd_key _dd_hot_at=$SECONDS _dd_hot_major=$_dd_major
+          _dd_hot_swap=$_swap _dd_hot_available=$_dd_available
         }
         dd_session_others() {
           local _p
@@ -1246,7 +1291,7 @@ case $mode in
           dd_memory_need
           _dd_polls=0 _dd_pass_at=$SECONDS
           if [ "$_dd_need" -le 0 ]; then
-            _dd_rest=0
+            _dd_rest=0 _dd_session_retry=0
             return 0
           fi
           [ "$_dd_rest" = 0 ] || [ "$_dd_force" = 1 ] || [ "$SECONDS" -ge "$_dd_rest_until" ] ||
@@ -1281,14 +1326,28 @@ case $mode in
             [ "$_dd_trimmed" = 0 ] || _dd_trim_at=$SECONDS
           fi
           _rest=$((_dd_hard - _gain))
+          # The force threshold bypasses normal backoff even when the last game scan found no cold pages.
+          if [ "$_mode" = 2 ] && [ "$_dd_force" = 1 ] && [ "$_dd_game" = 1 ] && [ "$_dd_focus" = 0 ] &&
+             [ "$SECONDS" -lt "$_dd_session_retry" ] && [ "$_dd_psi" -lt 100 ] &&
+             [ "$_dd_available" -ge $((_dd_floor / 4)) ] &&
+             [ "$_dd_available" -ge $((_dd_session_available - _dd_floor / 16)) ]; then
+            _cap=0
+          fi
           if [ "$_rest" -gt 0 ] && [ "$_cap" -ge 4096 ] && [ "$_dd_swap_room" -ge $((64 * 1024)) ]; then
             [ "$_dd_session_at" = "$_dd_scan_at" ] || dd_session_others
             _dd_session_at=$_dd_scan_at
+            [ "${DD_ZRAM_REFAULT_BUDGET:-0}" != 1 ] || dd_session_refaults before
             _budget=$((_rest * 1000 / _dd_saving))
             [ "$_budget" -le "$_cap" ] || _budget=$_cap
             [ "$_budget" -le "$_dd_swap_room" ] || _budget=$_dd_swap_room
             _dd_goal=$((_dd_available + _dd_hard))
             dd_zram_trim "$_mode" "$_budget" "${_dd_session[@]}"
+            [ -z "$_dd_hot_key" ] || dd_session_refaults after
+            _dd_session_retry=0
+            if [ "$_dd_game" = 1 ] && [ "$_dd_focus" = 0 ] && [ "$_dd_force" = 1 ] &&
+               [ "$_dd_trimmed" -lt $((_budget / 4)) ]; then
+              _dd_session_retry=$((SECONDS + 4)) _dd_session_available=$_dd_available
+            fi
             _gain=$((_gain + _dd_trimmed * _dd_saving / 1000))
             _dd_note_session=$((_dd_note_session + _dd_trimmed))
           fi
@@ -1362,6 +1421,8 @@ case $mode in
         _dd_sample_at= _dd_freed=0 _dd_client_out=0 _dd_note_client=0 _dd_note_session=0
         _dd_trim_at=-30 _dd_back_at=-30 _dd_forced_at=-10 _dd_full_at=-60 _dd_noted_at=-5
         _dd_rest=0 _dd_rest_until=0 _dd_rest_available=0
+        _dd_session_retry=0 _dd_session_available=0
+        _dd_hot_key= _dd_hot_at=0 _dd_hot_major=0 _dd_hot_kb=0 _dd_hot_swap=0 _dd_hot_available=0
         while kill -0 "$dd_session_pid" 2>/dev/null; do
           dd_memory_tick
           if [ "$_dd_available" -ge 0 ] &&

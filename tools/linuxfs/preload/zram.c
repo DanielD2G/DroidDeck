@@ -35,7 +35,8 @@
 #define ZR_PRESENT (1ULL << 63)
 #define ZR_BATCH 512
 #define ZR_CHUNK (1UL << 20)
-#define ZR_SLOTS 32768UL
+#define ZR_SLOT_BITS 15
+#define ZR_SLOTS (1UL << ZR_SLOT_BITS)
 #define ZR_PROBES 16
 #define ZR_HEAT_MAX 3
 #define ZR_SKIP 32U
@@ -346,7 +347,8 @@ static unsigned long zr_count(int pagemap, unsigned long start, unsigned long en
 
 static struct zr_slot *zr_slot(unsigned long addr, int create) {
   unsigned long key = addr / zr_page + 1;
-  unsigned long home = key * 2654435761UL % ZR_SLOTS;
+  // Chunk-aligned page numbers share low bits even after multiplication.
+  unsigned long home = (key * UINT64_C(0x9e3779b97f4a7c15)) >> (64 - ZR_SLOT_BITS);
   for (unsigned long i = 0; i < ZR_PROBES; i++) {
     struct zr_slot *slot = &zr_slots[(home + i) % ZR_SLOTS];
     if (slot->key == key) return slot;
@@ -372,9 +374,13 @@ static unsigned long zr_trim(int pagemap, unsigned long start, unsigned long end
     zr_visits--;
     zr_cursor = next;
     if (addr < (unsigned long)(zr_slots + ZR_SLOTS) && next > (unsigned long)zr_slots) continue;
+    struct zr_slot *slot = zr_slot(addr, 0);
+    if (!force && slot != NULL && slot->skip && !slot->pushed) {
+      slot->skip--;
+      continue;
+    }
     unsigned long present = zr_count(pagemap, addr, next, ZR_PRESENT);
     if (present == ZR_FAILED) continue;
-    struct zr_slot *slot = zr_slot(addr, 0);
     if (slot != NULL && slot->gen == zr_gen && slot->pushed > 0) {
       if (present > slot->kept && (present - slot->kept) * 4 > slot->pushed) {
         if (slot->heat < ZR_HEAT_MAX) slot->heat++;

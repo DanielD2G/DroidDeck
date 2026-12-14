@@ -40,6 +40,8 @@ class MemoryPressureTest(unittest.TestCase):
         for name in ('meminfo', 'swaps', 'pressure/memory', 'vmstat'):
             functions = functions.replace('/proc/' + name, str(self.root / name.split('/')[0]))
         functions = functions.replace('/sys/block/zram0/mm_stat', str(self.root / 'mm_stat'))
+        functions = functions.replace('/proc/$1/stat', str(self.root / '$1/stat'))
+        functions = functions.replace('/proc/$_p/status', str(self.root / '$_p/status'))
         functions = functions.replace('/tmp/.dd-zram', str(self.root / 'ctl'))
         result = run_bash(('NOW=0\nset -u\n' + STATE + functions + '\n' + body).replace('SECONDS', 'NOW'))
         self.assertEqual(0, result.returncode, result.stderr)
@@ -131,7 +133,59 @@ _dd_pids=(10 20) _dd_client=(10 20) _dd_game=1 _dd_focus=0 _dd_saving=500
 '''
 
     def relieve(self, body):
-        return self.run_policy(self.RELIEVE + body, 'dd_memory_relieve', 'dd_memory_note', 'dd_largest_first', 'dd_trim_group')
+        return self.run_policy(self.RELIEVE + body, 'dd_memory_relieve', 'dd_memory_note', 'dd_largest_first',
+                               'dd_trim_group', 'dd_session_refaults', 'dd_pid_key')
+
+    def refault(self, second='', available=460, stall=0, swapped_in=None):
+        fake = '''
+mkdir -p ROOT/70
+memory() {
+    echo "70 (name with ) spaces) S 1 1 1 0 0 0 0 0 $1 0 0 0 0 0 0 0 0 0 $3" > ROOT/70/stat
+    echo "VmSwap: $2 kB" > ROOT/70/status
+}
+_dd_page_kb=4
+DD_ZRAM_REFAULT_BUDGET=1
+paged=131072
+memory 100 262144 77
+relieve
+NOW=1 paged=0
+memory 16484 196608 77
+'''.replace('ROOT', str(self.root))
+        lines = self.relieve(self.sample(available=460) + fake +
+                             self.sample(available=available, stall=stall, swapped_in=swapped_in) +
+                             second + '\nrelieve\n')
+        return [s for s in lines if s.endswith(':70 80')]
+
+    def test_private_swap_and_faults_bound_the_next_session_pass(self):
+        self.assertEqual(['trim:2:256:70 80', 'trim:2:28:70 80'], self.refault())
+
+    def test_refault_limit_requires_opt_in(self):
+        self.assertEqual('trim:2:256:70 80', self.refault('unset DD_ZRAM_REFAULT_BUDGET')[-1])
+
+    def test_refault_limit_does_not_increase_a_smaller_budget(self):
+        self.assertEqual('trim:2:6:70 80', self.refault(f'returned={250 * MB}')[-1])
+
+    def test_refault_limit_scales_with_page_size(self):
+        self.assertEqual('trim:2:28:70 80', self.refault('_dd_page_kb=16; memory 2148 196608 77')[-1])
+
+    def test_fallback_keeps_an_emergency_pass_and_larger_force_budget(self):
+        self.assertEqual('trim:3:56:70 80', self.refault(available=410)[-1])
+
+    def test_fallback_requires_same_process_and_both_counters(self):
+        for change in ('memory 100 196608 77', 'memory 16484 262144 77', 'memory 16484 196608 78',
+                       'memory 16484 260000 77', 'memory 101 196608 77', 'memory 99 196608 77',
+                       'NOW=7', '_dd_focus=1', '_dd_focus=2', '_dd_game=0',
+                       f'rm {self.root}/70/status', f'rm {self.root}/70/stat'):
+            with self.subTest(change=change):
+                self.assertEqual('trim:2:256:70 80', self.refault(change)[-1])
+
+    def test_fallback_defers_to_global_swap_accounting(self):
+        self.assertEqual('trim:2:256:70 80', self.refault(swapped_in=30)[-1])
+
+    def test_fallback_does_not_limit_a_rapid_drop_or_stalls(self):
+        self.assertEqual('trim:3:1024:70 80', self.refault(available=200)[-1])
+        self.assertEqual('trim:3:910:70 80', self.refault(available=350)[-1])
+        self.assertEqual('trim:2:256:70 80', self.refault(stall=10000)[-1])
 
     def test_a_fall_trims_the_client_behind_a_game_by_what_zram_gives_back(self):
         self.assertEqual(['trim:2:326:10 20', f'{196 * MB} {334506 * 600 // 1000} 334506'], self.relieve(
@@ -206,6 +260,33 @@ _dd_pids=(10 20) _dd_client=(10 20) _dd_game=1 _dd_focus=0 _dd_saving=500
     def test_forcing_does_not_wait(self):
         self.assertEqual(['993', '993'], self.trims(
             self.sample(available=300) + 'paged=0\nrelieve 300\nNOW=1; relieve 300\n'))
+
+    def test_low_yield_forced_scans_space_only_the_focused_session(self):
+        lines = self.relieve(self.sample(available=300) +
+                             'paged=0\nfor NOW in 0 1 3 4; do relieve 300; done\n')
+        self.assertEqual(['trim:3:993:10 20', 'others', 'trim:3:993:70 80',
+                          'trim:2:993:10 20', 'trim:2:993:10 20',
+                          'trim:2:993:10 20', 'trim:2:256:70 80'], lines)
+
+    def test_memory_pressure_ends_the_wait_for_a_session_scan(self):
+        for start, available, stall in ((340, 280, 0), (250, 223, 0), (300, 300, 10000)):
+            with self.subTest(start=start, available=available, stall=stall):
+                lines = self.relieve(self.sample(available=start) + 'paged=0; relieve\n' +
+                                     self.sample(available=available, stall=stall) + 'NOW=1; relieve\n')
+                self.assertEqual(2, sum(line.endswith(':70 80') for line in lines))
+
+    def test_forced_session_scans_continue_after_a_good_result_or_focus_change(self):
+        for setup, change in ((f'paged={256 * MB}', ''), ('paged=0', '_dd_focus=1'),
+                              ('paged=0', '_dd_focus=2'), ('paged=0', '_dd_game=0')):
+            with self.subTest(setup=setup, change=change):
+                lines = self.relieve(self.sample(available=300) + f'{setup}; relieve\nNOW=1 {change}; relieve\n')
+                self.assertEqual(2, sum(line.endswith(':70 80') for line in lines))
+
+    def test_recovered_memory_clears_a_pending_session_wait(self):
+        lines = self.relieve(self.sample(available=300) + 'paged=0; relieve\n' +
+                             self.sample(available=2000) + 'NOW=1; relieve\n' +
+                             self.sample(available=300) + 'NOW=2; relieve\n')
+        self.assertEqual(2, sum(line.endswith(':70 80') for line in lines))
 
     def test_the_wait_is_forgotten_once_memory_is_back(self):
         self.assertEqual(['660', '660'], self.trims(

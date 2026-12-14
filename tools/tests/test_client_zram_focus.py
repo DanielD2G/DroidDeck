@@ -108,7 +108,7 @@ run() { for NOW in $(seq "$1" "$2"); do dd_memory_tick; done; }
     def tick(self, body):
         functions = '\n'.join(function_source(name) for name in (
             'dd_memory_need', 'dd_memory_relieve', 'dd_memory_note', 'dd_client_readback', 'dd_memory_tick',
-            'dd_largest_first', 'dd_trim_group'))
+            'dd_largest_first', 'dd_trim_group', 'dd_session_refaults', 'dd_pid_key'))
         with tempfile.TemporaryDirectory() as tmp:
             script = (functions + self.TICK + body).replace('/tmp/.dd-zram', tmp + '/ctl')
             result = run_bash(('NOW=0\nset -u\n' + STATE + script).replace('SECONDS', 'NOW'))
