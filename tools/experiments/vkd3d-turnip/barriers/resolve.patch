@@ -1,0 +1,26 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2000,6 +2000,14 @@
+                          const struct tu_subpass *subpass)
+ {
+    if (subpass->resolve_attachments) {
++      /* Dynamic rendering reserves slots even when no resolve is requested. */
++      unsigned first = 0;
++      while (first < subpass->resolve_count &&
++             subpass->resolve_attachments[first].attachment == VK_ATTACHMENT_UNUSED)
++         first++;
++      if (first == subpass->resolve_count)
++         return;
++
+       /* From the documentation for vkCmdNextSubpass, section 7.4 "Render Pass
+        * Commands":
+        *
+@@ -2030,7 +2038,7 @@
+       /* Wait for the flushes to land before using the 2D engine */
+       tu_cs_emit_wfi(cs);
+ 
+-      for (unsigned i = 0; i < subpass->resolve_count; i++) {
++      for (unsigned i = first; i < subpass->resolve_count; i++) {
+          uint32_t a = subpass->resolve_attachments[i].attachment;
+          if (a == VK_ATTACHMENT_UNUSED)
+             continue;

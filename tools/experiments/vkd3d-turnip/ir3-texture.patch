@@ -1,0 +1,287 @@
+--- a/src/freedreno/ir3/ir3.h
++++ b/src/freedreno/ir3/ir3.h
+@@ -2321,7 +2321,7 @@
+ 
+ /* scheduling: */
+ bool ir3_sched_add_deps(struct ir3 *ir);
+-int ir3_sched(struct ir3 *ir);
++int ir3_sched(struct ir3 *ir, bool texture_schedule);
+ 
+ struct ir3_context;
+ bool ir3_postsched(struct ir3 *ir, struct ir3_shader_variant *v);
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -6218,7 +6218,7 @@
+    /* At this point, all the dead code should be long gone: */
+    assert(!IR3_PASS(ir, ir3_dce, so));
+ 
+-   ret = ir3_sched(ir);
++   ret = ir3_sched(ir, so->texture_schedule);
+    if (ret) {
+       DBG("SCHED failed!");
+       goto out;
+--- a/src/freedreno/ir3/ir3_postsched.c
++++ b/src/freedreno/ir3/ir3_postsched.c
+@@ -199,7 +199,7 @@
+ 
+ /* find instruction to schedule: */
+ static struct ir3_instruction *
+-choose_instr(struct ir3_postsched_ctx *ctx)
++choose_default(struct ir3_postsched_ctx *ctx)
+ {
+    struct ir3_postsched_node *chosen = NULL;
+ 
+@@ -333,6 +333,97 @@
+    }
+ 
+    return NULL;
++}
++
++static unsigned
++texture_wait(const struct ir3_postsched_block_data *bd, unsigned flags,
++             unsigned hard)
++{
++   unsigned ss = (flags & IR3_INSTR_SS) ? bd->ss_delay : 0;
++   unsigned sy = (flags & IR3_INSTR_SY) ? bd->sy_delay : 0;
++   return hard + MAX2(ss, sy);
++}
++
++static unsigned
++next_wait(struct ir3_postsched_ctx *ctx, struct ir3_postsched_block_data *bd,
++          struct ir3_instruction *i)
++{
++   struct ir3_legalize_state *state = &bd->legalize_state;
++   unsigned flags = ir3_required_sync_flags(state, ctx->v->compiler, i);
++   unsigned hard = ir3_required_delay(state, ctx->v->compiler, i);
++   return texture_wait(bd, flags, hard);
++}
++
++static unsigned
++pair_cost(struct ir3_postsched_ctx *ctx, struct ir3_postsched_node *n)
++{
++   struct ir3_postsched_block_data bd =
++      *(struct ir3_postsched_block_data *)ctx->block->data;
++   struct ir3_instruction *i = n->instr;
++   unsigned first = texture_wait(&bd, i->flags, n->delay);
++   bd.legalize_state.cycle += n->delay;
++   ir3_update_legalize_state(&bd.legalize_state, ctx->v->compiler, i);
++   unsigned elapsed = 1 + i->repeat + i->nop + n->delay;
++   bd.sy_delay = is_sy_producer(i) ? soft_sy_delay(i, ctx->ir) :
++      (has_sy_src(i) ? 0 : bd.sy_delay - MIN2(bd.sy_delay, elapsed));
++   bd.ss_delay = is_ss_producer(i) ? soft_ss_delay(i) :
++      (has_ss_src(i) ? 0 : bd.ss_delay - MIN2(bd.ss_delay, elapsed));
++   /* Only successors with this instruction as their last dependency
++    * will be ready alongside the other current DAG heads.
++    */
++   unsigned next = UINT_MAX;
++   foreach_sched_node (m, &ctx->dag->heads) {
++      if (n == m)
++         continue;
++      unsigned delay = next_wait(ctx, &bd, m->instr);
++      next = MIN2(next, delay);
++      if (!next)
++         break;
++   }
++   if (next) {
++      util_dynarray_foreach (&n->dag.edges, struct dag_edge, edge) {
++         struct ir3_postsched_node *m = (struct ir3_postsched_node *)edge->child;
++         if (m->dag.parent_count == 1) {
++            unsigned delay = next_wait(ctx, &bd, m->instr);
++            next = MIN2(next, delay);
++            if (!next)
++               break;
++         }
++      }
++   }
++   return first * 2 + (next == UINT_MAX ? 0 : next);
++}
++
++static struct ir3_instruction *
++choose_instr(struct ir3_postsched_ctx *ctx)
++{
++   struct ir3_instruction *original = choose_default(ctx);
++   if (!ctx->v->texture_schedule || !original || is_meta(original) ||
++       is_input(original) || is_kill_or_demote(original))
++      return original;
++
++   unsigned count = 0;
++   foreach_sched_node (n, &ctx->dag->heads) {
++      if (++count > 8)
++         return original;
++   }
++   if (count < 2)
++      return original;
++   unsigned best = pair_cost(ctx, original->data);
++   struct ir3_postsched_node *chosen = original->data;
++   if (!best)
++      return original;
++   foreach_sched_node (n, &ctx->dag->heads) {
++      if (n->instr == original)
++         continue;
++      unsigned score = pair_cost(ctx, n);
++      if (score < best || (score == best && chosen->instr != original &&
++                           chosen->max_delay < n->max_delay)) {
++         best = score;
++         chosen = n;
++      }
++   }
++   return chosen->instr;
+ }
+ 
+ struct ir3_postsched_deps_state {
+--- a/src/freedreno/ir3/ir3_sched.c
++++ b/src/freedreno/ir3/ir3_sched.c
+@@ -90,6 +90,7 @@
+ 
+    int remaining_kills;
+    int remaining_tex;
++   bool texture_schedule;
+ 
+    unsigned visit_gen;
+ 
+@@ -733,7 +734,9 @@
+     * and prevents unacceptably large increases in register pressure from too
+     * many outstanding texture instructions.
+     */
+-   if (ctx->sy_index - ctx->first_outstanding_sy_index >= 8 && is_sy_producer(instr))
++   if (ctx->sy_index - ctx->first_outstanding_sy_index >=
++          (ctx->texture_schedule ? 12 : 8) &&
++       is_sy_producer(instr))
+       return true;
+ 
+    if (ctx->ss_index - ctx->first_outstanding_ss_index >= 8 && is_ss_producer(instr))
+@@ -990,6 +993,18 @@
+    if (chosen)
+       return chosen->instr;
+ 
++   if (ctx->texture_schedule && ctx->remaining_tex) {
++      foreach_sched_node (n, &ctx->dag->heads) {
++         if (!is_tex(n->instr) || node_delay(ctx, n) ||
++             should_defer(ctx, n->instr) || !check_instr(ctx, notes, n->instr))
++            continue;
++         if (!chosen || n->max_delay > chosen->max_delay)
++            chosen = n;
++      }
++      if (chosen)
++         return chosen->instr;
++   }
++
+    chosen = choose_instr_dec(ctx, notes, true);
+    if (chosen)
+       return chosen->instr;
+@@ -1351,12 +1366,13 @@
+ }
+ 
+ int
+-ir3_sched(struct ir3 *ir)
++ir3_sched(struct ir3 *ir, bool texture_schedule)
+ {
+    struct ir3_sched_ctx *ctx = rzalloc(NULL, struct ir3_sched_ctx);
+ 
+    ctx->ir = ir;
+    ctx->compiler = ir->compiler;
++   ctx->texture_schedule = texture_schedule;
+ 
+    foreach_block (block, &ir->block_list) {
+       foreach_instr (instr, &block->instr_list) {
+--- a/src/freedreno/ir3/ir3_shader.c
++++ b/src/freedreno/ir3/ir3_shader.c
+@@ -641,13 +641,14 @@
+ 
+ static struct ir3_shader_variant *
+ create_variant(struct ir3_shader *shader, const struct ir3_shader_key *key,
+-               bool write_disasm, void *mem_ctx)
++               bool write_disasm, void *mem_ctx, bool texture_schedule)
+ {
+    struct ir3_shader_variant *v = alloc_variant(shader, key, NULL, mem_ctx);
+ 
+    if (!v)
+       goto fail;
+ 
++   v->texture_schedule = texture_schedule;
+    v->disasm_info.write_disasm = write_disasm;
+ 
+    if (needs_binning_variant(v)) {
+@@ -703,12 +704,62 @@
+    return NULL;
+ }
+ 
++static bool
++try_texture_schedule(const struct ir3_info *info)
++{
++   /* Look for long groups of texture fetches between syncs. Exclude mixed
++    * memory traffic where a SY stall may instead be a buffer dependency.
++    */
++   return !info->loops && !info->stp_count && !info->ldp_count &&
++          !info->instrs_per_cat[6] && info->instrs_per_cat[5] >= 12 &&
++          info->sy && info->instrs_per_cat[5] / info->sy >= 4 &&
++          info->systall >= 96 && info->systall >= DIV_ROUND_UP(info->instrs_count, 4);
++}
++
++static bool
++prefer_texture_schedule(const struct ir3_shader_variant *v,
++                        const struct ir3_shader_variant *alt)
++{
++   const struct ir3_info *a = &v->info, *b = &alt->info;
++   return b->instrs_count <= a->instrs_count && b->nops_count <= a->nops_count &&
++          b->sstall <= a->sstall && b->systall < a->systall &&
++          b->sy <= a->sy && b->ss <= a->ss && b->max_waves >= a->max_waves &&
++          b->max_reg <= a->max_reg && b->max_half_reg <= a->max_half_reg &&
++          b->subgroup_size == a->subgroup_size &&
++          b->double_threadsize == a->double_threadsize &&
++          !b->stp_count && !b->ldp_count && alt->pvtmem_size <= v->pvtmem_size &&
++          b->constlen == a->constlen && b->size <= a->size &&
++          b->preamble_instrs_count <= a->preamble_instrs_count;
++}
++
+ struct ir3_shader_variant *
+ ir3_shader_create_variant(struct ir3_shader *shader,
+                           const struct ir3_shader_key *key,
+                           bool keep_ir)
+ {
+-   return create_variant(shader, key, keep_ir, NULL);
++   struct ir3_shader_variant *v =
++      create_variant(shader, key, keep_ir, NULL, false);
++   if (!v || shader->type != MESA_SHADER_FRAGMENT || shader->compiler->gen != 8 ||
++       shader->compiler->disk_cache || ir3_shader_override_path ||
++       !shader->nir || shader->nir->info.internal || !try_texture_schedule(&v->info))
++      return v;
++
++   struct ir3_shader_variant *alt =
++      create_variant(shader, key, keep_ir, NULL, true);
++   if (!alt)
++      return v;
++
++   if (prefer_texture_schedule(v, alt)) {
++      if (v->disasm_info.nir) {
++         ralloc_steal(alt, v->disasm_info.nir);
++         alt->disasm_info.nir = v->disasm_info.nir;
++      }
++      ralloc_free(v);
++      return alt;
++   }
++
++   ralloc_free(alt);
++   return v;
+ }
+ 
+ static inline struct ir3_shader_variant *
+@@ -736,7 +787,7 @@
+ 
+    if (!v) {
+       /* compile new variant if it doesn't exist already: */
+-      v = create_variant(shader, key, write_disasm, shader);
++      v = create_variant(shader, key, write_disasm, shader, false);
+       if (v) {
+          v->next = shader->variants;
+          shader->variants = v;
+--- a/src/freedreno/ir3/ir3_shader.h
++++ b/src/freedreno/ir3/ir3_shader.h
+@@ -652,6 +652,7 @@
+     * which is pointed to by so->binning:
+     */
+    bool binning_pass;
++   bool texture_schedule;
+    //	union {
+    struct ir3_shader_variant *binning;
+    struct ir3_shader_variant *nonbinning;

@@ -1,0 +1,65 @@
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -716,6 +716,27 @@
+     return true;
+ }
+ 
++static bool vkd3d_allow_private_image_compression(const struct d3d12_device *device,
++        const D3D12_HEAP_PROPERTIES *heap_properties, const D3D12_RESOURCE_DESC1 *desc,
++        const struct d3d12_resource *resource, UINT num_castable_formats)
++{
++    /* Placed images can alias storage with stale metadata. Private committed
++     * images with a zero-initialized layout have no such predecessor. */
++    return resource && (resource->flags & VKD3D_RESOURCE_COMMITTED) &&
++            !(resource->flags & (VKD3D_RESOURCE_PLACED | VKD3D_RESOURCE_RESERVED | VKD3D_RESOURCE_EXTERNAL)) &&
++            heap_properties && heap_properties->Type == D3D12_HEAP_TYPE_DEFAULT &&
++            !(resource->heap_flags & (D3D12_HEAP_FLAG_SHARED | D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER |
++                    D3D12_HEAP_FLAG_CREATE_NOT_ZEROED)) &&
++            device->device_info.vulkan_1_2_properties.driverID == VK_DRIVER_ID_MESA_TURNIP &&
++            device->device_info.image_compression_control_features.imageCompressionControl &&
++            device->device_info.zero_initialize_device_memory_features.zeroInitializeDeviceMemory &&
++            desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc->Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
++            !(desc->Flags & ~D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) && !num_castable_formats &&
++            resource->format->vk_aspect_mask == VK_IMAGE_ASPECT_COLOR_BIT &&
++            resource->format->vk_image_tiling == VK_IMAGE_TILING_OPTIMAL &&
++            !vkd3d_format_is_compressed(resource->format);
++}
++
+ static HRESULT vkd3d_get_image_create_info(struct d3d12_device *device,
+         const D3D12_HEAP_PROPERTIES *heap_properties,
+         const D3D12_RESOURCE_DESC1 *desc, struct d3d12_resource *resource,
+@@ -775,7 +796,8 @@
+      * images anyway, so this is mostly to avoid future regressions.
+      * What we really "want" here is a way to say that layouts don't matter, and disabling compression
+      * is the pragmatic way to work around this, but there's only so much we can do when faced with bugged apps. */
+-    if (!(desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)))
++    if (!(desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) &&
++            !vkd3d_allow_private_image_compression(device, heap_properties, desc, resource, num_castable_formats))
+         disable_compression = true;
+ 
+     /* Can be a performance tweak, or app workaround.
+@@ -1207,6 +1229,24 @@
+ 
+     if ((vr = VK_CALL(vkCreateImage(device->vk_device, &create_info.image_info, NULL, vk_image))) < 0)
+         WARN("Failed to create Vulkan image, vr %d.\n", vr);
++    else if (device->device_info.vulkan_1_2_properties.driverID == VK_DRIVER_ID_MESA_TURNIP &&
++            vkd3d_dbg_get_level(VKD3D_DBG_CHANNEL) == VKD3D_DBG_LEVEL_INFO &&
++            vk_procs->vkGetImageSubresourceLayout2KHR && device->vk_info.EXT_image_compression_control &&
++            resource && resource->format->vk_aspect_mask == VK_IMAGE_ASPECT_COLOR_BIT &&
++            desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc->Width >= 128 && desc->Height >= 128 &&
++            !(desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) &&
++            !vkd3d_format_is_compressed(resource->format) && !(resource->flags & VKD3D_RESOURCE_RESERVED))
++    {
++        VkImageCompressionPropertiesEXT props = {VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_PROPERTIES_EXT};
++        VkSubresourceLayout2KHR layout = {VK_STRUCTURE_TYPE_SUBRESOURCE_LAYOUT_2_KHR, &props};
++        VkImageSubresource2KHR sub = {VK_STRUCTURE_TYPE_IMAGE_SUBRESOURCE_2_KHR, NULL, {VK_IMAGE_ASPECT_COLOR_BIT}};
++        props.imageCompressionFlags = VK_IMAGE_COMPRESSION_FLAG_BITS_MAX_ENUM_EXT;
++        VK_CALL(vkGetImageSubresourceLayout2KHR(device->vk_device, *vk_image, &sub, &layout));
++        INFO("DDIMAGE,%u,%u,%u,%u,%u,%u,%u,%u\n", (unsigned int)desc->Width, desc->Height,
++                (unsigned int)create_info.image_info.format, (unsigned int)desc->Flags, (unsigned int)resource->flags,
++                (unsigned int)resource->heap_flags, (unsigned int)create_info.image_compression_control.flags,
++                (unsigned int)props.imageCompressionFlags);
++    }
+ 
+     if (vkd3d_address_binding_tracker_active(&device->address_binding_tracker))
+     {

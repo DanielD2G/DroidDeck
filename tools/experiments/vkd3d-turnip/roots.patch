@@ -1,0 +1,124 @@
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -7985,43 +7985,49 @@
+ {
+     const struct d3d12_root_signature *root_signature = bindings->root_signature;
+     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+-    const struct vkd3d_shader_root_constant *root_constant;
+-    unsigned int root_parameter_index;
+-
+-    if (!push_stages)
+-    {
+-        bindings->root_constant_dirty_mask = 0;
++    const struct vkd3d_shader_root_constant *c;
++    uint64_t mask = bindings->root_constant_dirty_mask;
++    unsigned int first, end, index;
++
++    bindings->root_constant_dirty_mask = 0;
++    if (!push_stages || !mask)
+         return;
+-    }
+-
+-    if (d3d12_device_use_descriptor_heap(list->device))
+-    {
+-        VkPushDataInfoEXT info;
+-        memset(&info, 0, sizeof(info));
+-        info.sType = VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT;
+-
+-        while (bindings->root_constant_dirty_mask)
+-        {
+-            root_parameter_index = vkd3d_bitmask_iter64(&bindings->root_constant_dirty_mask);
+-            root_constant = root_signature_get_32bit_constants(root_signature, root_parameter_index);
+-            info.data.address = &bindings->root_constants[root_constant->constant_index];
+-            info.offset = root_constant->constant_index * sizeof(uint32_t);
+-            info.data.size = root_constant->constant_count * sizeof(uint32_t);
++
++    index = vkd3d_bitmask_iter64(&mask);
++    c = root_signature_get_32bit_constants(root_signature, index);
++    for (;;)
++    {
++        first = c->constant_index;
++        end = first + c->constant_count;
++        c = NULL;
++        while (mask)
++        {
++            index = vkd3d_bitmask_iter64(&mask);
++            c = root_signature_get_32bit_constants(root_signature, index);
++            if (c->constant_index != end)
++                break;
++            end += c->constant_count;
++            c = NULL;
++        }
++
++        if (d3d12_device_use_descriptor_heap(list->device))
++        {
++            VkPushDataInfoEXT info;
++            memset(&info, 0, sizeof(info));
++            info.sType = VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT;
++            info.data.address = &bindings->root_constants[first];
++            info.offset = first * sizeof(uint32_t);
++            info.data.size = (end - first) * sizeof(uint32_t);
+             VK_CALL(vkCmdPushDataEXT(list->cmd.vk_command_buffer, &info));
+         }
+-    }
+-    else
+-    {
+-        while (bindings->root_constant_dirty_mask)
+-        {
+-            root_parameter_index = vkd3d_bitmask_iter64(&bindings->root_constant_dirty_mask);
+-            root_constant = root_signature_get_32bit_constants(root_signature, root_parameter_index);
+-            VK_CALL(vkCmdPushConstants(list->cmd.vk_command_buffer,
+-                    layout, push_stages,
+-                    root_constant->constant_index * sizeof(uint32_t),
+-                    root_constant->constant_count * sizeof(uint32_t),
+-                    &bindings->root_constants[root_constant->constant_index]));
+-        }
++        else
++        {
++            VK_CALL(vkCmdPushConstants(list->cmd.vk_command_buffer, layout, push_stages,
++                    first * sizeof(uint32_t), (end - first) * sizeof(uint32_t),
++                    &bindings->root_constants[first]));
++        }
++        if (!c)
++            break;
+     }
+ }
+ 
+@@ -8163,20 +8169,35 @@
+     }
+     else if (va_count)
+     {
++        unsigned int push_size = va_count * sizeof(*root_parameter_data.root_descriptor_vas);
++
++        /* init_push_constants packs all constants between the raw VAs and the tables. */
++        if (push_stages && bindings->root_constant_dirty_mask &&
++                bindings->root_constant_dirty_mask == root_signature->root_constant_mask &&
++                root_signature->descriptor_table_offset > push_size &&
++                root_signature->descriptor_table_offset <= sizeof(root_parameter_data.root_constants))
++        {
++            memcpy(&root_parameter_data.root_constants[push_size / sizeof(uint32_t)],
++                    &bindings->root_constants[push_size / sizeof(uint32_t)],
++                    root_signature->descriptor_table_offset - push_size);
++            push_size = root_signature->descriptor_table_offset;
++            bindings->root_constant_dirty_mask = 0;
++        }
++
+         if (d3d12_device_use_descriptor_heap(list->device))
+         {
+             VkPushDataInfoEXT info;
+             memset(&info, 0, sizeof(info));
+             info.sType = VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT;
+             info.data.address = root_parameter_data.root_descriptor_vas;
+-            info.data.size = va_count * sizeof(*root_parameter_data.root_descriptor_vas);
++            info.data.size = push_size;
+             VK_CALL(vkCmdPushDataEXT(list->cmd.vk_command_buffer, &info));
+         }
+         else if (push_stages)
+         {
+             VK_CALL(vkCmdPushConstants(list->cmd.vk_command_buffer,
+                     layout, push_stages,
+-                    0, va_count * sizeof(*root_parameter_data.root_descriptor_vas),
++                    0, push_size,
+                     root_parameter_data.root_descriptor_vas));
+         }
+     }

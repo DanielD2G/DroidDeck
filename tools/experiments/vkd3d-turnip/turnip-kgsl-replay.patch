@@ -1,0 +1,35 @@
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -105,5 +105,7 @@
+ 
+    device->compiler_options.a2_alpha_fixup =
+-      fd_dev_gen(&device->dev_id) >= 8 && strcmp(instance->knl->name, "kgsl") == 0 &&
++      fd_dev_gen(&device->dev_id) >= 8 &&
++      (strcmp(instance->knl->name, "kgsl") == 0 ||
++       (getenv("FD_CHIP_ID") && debug_get_bool_option("DD_REPLAY_KGSL", false))) &&
+       instance->drirc.misc.fix_a2_alpha_precision;
+ 
+--- a/src/freedreno/ir3/ir3_shader.c
++++ b/src/freedreno/ir3/ir3_shader.c
+@@ -523,4 +523,21 @@
+                 shader->nir->info.label);
+       return false;
++   }
++
++   if (v->type == MESA_SHADER_COMPUTE && !shader->nir->info.internal &&
++       getenv("FD_CHIP_ID") && getenv("DD_REPLAY_REPORT")) {
++      char hash[BLAKE3_HEX_LEN];
++      _mesa_blake3_format(hash, shader->nir->info.source_blake3);
++      const struct ir3_info *i = &v->info;
++      fprintf(stderr,
++              "DDIR,%s,%s,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,"
++              "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
++              hash, v->blake3_str, v->local_size[0], v->local_size[1], v->local_size[2],
++              i->instrs_count, i->preamble_instrs_count, i->nops_count, i->mov_count,
++              i->cov_count, i->loops, i->stp_count, i->ldp_count, i->max_reg + 1,
++              i->max_half_reg + 1, i->max_waves, i->subgroup_size, i->ss, i->sy,
++              i->sstall, i->systall, i->instrs_per_cat[0], i->instrs_per_cat[1],
++              i->instrs_per_cat[2], i->instrs_per_cat[3], i->instrs_per_cat[4],
++              i->instrs_per_cat[5], i->instrs_per_cat[6]);
+    }
+ 

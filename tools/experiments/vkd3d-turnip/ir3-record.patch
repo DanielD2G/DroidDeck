@@ -1,0 +1,166 @@
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -16,6 +16,149 @@
+ #include "ir3_shader.h"
+ 
+ #include "nir_builtin_builder.h"
++
++static nir_intrinsic_instr *
++record_read(nir_instr *instr)
++{
++   if (instr->type != nir_instr_type_intrinsic)
++      return NULL;
++   nir_intrinsic_instr *load = nir_instr_as_intrinsic(instr);
++   if (load->intrinsic != nir_intrinsic_load_ssbo ||
++       load->def.bit_size != 32 || load->def.num_components > 4 ||
++       load->src[1].ssa->bit_size != 32 ||
++       nir_intrinsic_offset_shift(load) || nir_intrinsic_align_mul(load) != 4 ||
++       nir_intrinsic_align_offset(load) ||
++       nir_intrinsic_access(load) != (ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER) ||
++       !ir3_bindless_resource(load->src[0]))
++      return NULL;
++   return load;
++}
++
++static unsigned
++record_offset(nir_def *addr, nir_def *base)
++{
++   if (nir_def_instr(addr)->type != nir_instr_type_alu)
++      return UINT_MAX;
++   nir_alu_instr *alu = nir_def_as_alu(addr);
++   if (alu->op != nir_op_iadd || alu->src[0].src.ssa != base ||
++       alu->src[1].src.ssa->num_components != 1 ||
++       !nir_src_is_const(alu->src[1].src))
++      return UINT_MAX;
++   return nir_src_as_uint(alu->src[1].src);
++}
++
++static bool
++reuse_record_fields(nir_shader *s, nir_intrinsic_instr *first)
++{
++   nir_block *header = first->instr.block;
++   nir_def *desc = first->src[0].ssa;
++   nir_def *base = first->src[1].ssa;
++   if (first->def.num_components != 4 || desc->divergent || base->divergent ||
++       nir_def_instr(base)->block != header)
++      return false;
++
++   /* Require both ends of the record to be read unconditionally in this
++    * iteration. Speculation is limited to ISAM.V with the same bound descriptor.
++    */
++   unsigned end = 0;
++   nir_intrinsic_instr *last = NULL;
++   nir_foreach_instr(instr, header) {
++      nir_intrinsic_instr *load = record_read(instr);
++      if (!load || load->src[0].ssa != desc)
++         continue;
++      unsigned pos = record_offset(load->src[1].ssa, base);
++      if (pos < 256 && pos > end) {
++         last = load;
++         end = pos;
++      }
++   }
++   if (!last || end < 32)
++      return false;
++
++   struct {
++      nir_intrinsic_instr *load;
++      unsigned offset;
++   } fields[64];
++   unsigned count = 0;
++   uint64_t offsets = 0;
++   nir_foreach_use_including_if(use, desc) {
++      if (nir_src_is_if(use))
++         continue;
++      nir_intrinsic_instr *load = record_read(nir_src_use_instr(use));
++      if (!load || use != &load->src[0])
++         continue;
++      unsigned pos = record_offset(load->src[1].ssa, base);
++      if (pos < 16 || pos >= end || pos % 4 ||
++          pos + load->def.num_components * 4 > end)
++         continue;
++      nir_cf_node *parent = load->instr.block->cf_node.parent;
++      if (parent->type != nir_cf_node_if)
++         continue;
++      while (parent->type == nir_cf_node_if)
++         parent = parent->parent;
++      if (parent != header->cf_node.parent ||
++          !nir_block_dominates(header, load->instr.block))
++         continue;
++      if (count == ARRAY_SIZE(fields))
++         return false;
++      fields[count].load = load;
++      fields[count++].offset = pos;
++      offsets |= BITFIELD64_BIT(pos / 4);
++   }
++
++   if (count < 4 || count < util_bitcount64(offsets) + 2)
++      return false;
++
++   /* An access at the same byte address with fewer components is a prefix.
++    * Never widen beyond a width already used by a branch.
++    */
++   while (offsets) {
++      unsigned pos = u_bit_scan64(&offsets) * 4;
++      unsigned width = 0;
++      for (unsigned i = 0; i < count; i++) {
++         if (fields[i].offset == pos)
++            width = MAX2(width, fields[i].load->def.num_components);
++      }
++      nir_builder b = nir_builder_at(nir_after_instr(&last->instr));
++      nir_def *addr = nir_iadd_imm(&b, base, pos);
++      nir_def *data = nir_load_ssbo(&b, width, 32, desc, addr, .align_mul = 4,
++                                    .access = nir_intrinsic_access(first));
++      for (unsigned i = 0; i < count; i++) {
++         if (fields[i].offset != pos)
++            continue;
++         nir_intrinsic_instr *old = fields[i].load;
++         unsigned size = old->def.num_components;
++         nir_def *v = size == width ? data : nir_channels(&b, data, BITFIELD_MASK(size));
++         nir_def_rewrite_uses(&old->def, v);
++         nir_instr_remove(&old->instr);
++      }
++   }
++   return true;
++}
++
++static bool
++reuse_uniform_records(nir_shader *s)
++{
++   if (s->info.stage != MESA_SHADER_COMPUTE || s->info.internal)
++      return false;
++   nir_function_impl *impl = nir_shader_get_entrypoint(s);
++   bool progress = false;
++   nir_metadata_require(impl, nir_metadata_divergence | nir_metadata_dominance);
++   nir_foreach_block_reverse(block, impl) {
++      nir_cf_node *parent = block->cf_node.parent;
++      if (parent->type != nir_cf_node_loop ||
++          nir_loop_first_block(nir_cf_node_as_loop(parent)) != block)
++         continue;
++      nir_foreach_instr(instr, block) {
++         nir_intrinsic_instr *load = record_read(instr);
++         if (load && reuse_record_fields(s, load)) {
++            progress = true;
++            break;
++         }
++      }
++   }
++   return nir_progress(progress, impl, nir_metadata_control_flow);
++}
+ 
+ /* For use by binning_pass shaders, where const_state is const, but expected
+  * to be already set up when we compiled the corresponding non-binning variant
+@@ -1842,6 +1985,13 @@
+ 
+    progress |= OPT(s, ir3_nir_lower_preamble, so);
+ 
++   if (so->compiler->gen == 8 && so->compiler->has_isam_ssbo &&
++       so->compiler->info->props.has_isam_v && OPT(s, reuse_uniform_records)) {
++      progress = true;
++      OPT(s, nir_opt_cse);
++      OPT(s, nir_opt_dce);
++   }
++
+    progress |= OPT(s, nir_lower_amul, ir3_glsl_type_size);
+ 
+    /* UBO offset lowering has to come after we've decided what will

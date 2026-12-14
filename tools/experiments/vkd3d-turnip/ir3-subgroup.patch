@@ -1,0 +1,229 @@
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -16,6 +16,112 @@
+ #include "ir3_shader.h"
+ 
+ #include "nir_builtin_builder.h"
++
++static nir_intrinsic_instr *
++uniform_buffer_read(nir_instr *instr)
++{
++   if (instr->type != nir_instr_type_intrinsic)
++      return NULL;
++   nir_intrinsic_instr *load = nir_instr_as_intrinsic(instr);
++   if (load->intrinsic != nir_intrinsic_load_ssbo || load->def.divergent ||
++       load->def.bit_size != 32 || load->def.num_components > 4 ||
++       load->src[0].ssa->divergent || load->src[1].ssa->divergent)
++      return NULL;
++   unsigned access = nir_intrinsic_access(load);
++   if (!(access & ACCESS_NON_WRITEABLE) || !(access & ACCESS_CAN_REORDER) ||
++       (access &
++        (ACCESS_ATOMIC | ACCESS_VOLATILE | ACCESS_COHERENT | ACCESS_NON_UNIFORM)))
++      return NULL;
++   return load;
++}
++
++static bool
++share_uniform_block(nir_block *block)
++{
++   nir_foreach_instr_reverse(last, block)
++   {
++      nir_intrinsic_instr *end = uniform_buffer_read(last);
++      if (!end)
++         continue;
++      nir_intrinsic_instr *loads[4] = {end};
++      unsigned n = 1;
++      for (nir_instr *i = nir_instr_prev(last); i && n < ARRAY_SIZE(loads);
++           i = nir_instr_prev(i)) {
++         if (i->type == nir_instr_type_alu || i->type == nir_instr_type_load_const)
++            continue;
++         nir_intrinsic_instr *load = uniform_buffer_read(i);
++         if (!load || load->src[0].ssa != end->src[0].ssa)
++            break;
++         bool used = false;
++         nir_foreach_use_including_if(use, &load->def)
++         {
++            if (nir_src_is_if(use))
++               continue;
++            nir_instr *consumer = nir_src_use_instr(use);
++            if (consumer->block == block && consumer->index <= last->index) {
++               used = true;
++               break;
++            }
++         }
++         if (used)
++            break;
++         loads[n++] = load;
++      }
++      if (n < ARRAY_SIZE(loads))
++         continue;
++      /* Sink only past pure operations and other independent readonly loads.
++       * All four addresses must already dominate the elected invocation.
++       */
++      nir_builder b = nir_builder_at(nir_after_instr(last));
++      nir_def *undef[4], *phi[4];
++      nir_push_if(&b, nir_elect(&b, 1));
++      for (unsigned k = n; k-- > 0;) {
++         nir_instr_move(b.cursor, &loads[k]->instr);
++         b.cursor = nir_after_instr(&loads[k]->instr);
++      }
++      nir_push_else(&b, NULL);
++      for (unsigned k = 0; k < n; k++)
++         undef[k] = nir_undef(&b, loads[k]->def.num_components, 32);
++      nir_pop_if(&b, NULL);
++      for (unsigned k = 0; k < n; k++)
++         phi[k] = nir_if_phi(&b, &loads[k]->def, undef[k]);
++      for (unsigned k = 0; k < n; k++) {
++         unsigned nch = loads[k]->def.num_components;
++         nir_def *parts[4];
++         for (unsigned j = 0; j < nch; j++)
++            parts[j] = nir_read_first_invocation(&b, nir_channel(&b, phi[k], j));
++         nir_def *replacement = nir_vec(&b, parts, nch);
++         /* Only the phi still needs the value defined in the elected lane. */
++         nir_foreach_use_including_if_safe(use, &loads[k]->def)
++         {
++            if (!nir_src_is_if(use) &&
++                nir_src_use_instr(use) == nir_def_instr(phi[k]))
++               continue;
++            nir_src_rewrite(use, replacement);
++         }
++      }
++      return true;
++   }
++   return false;
++}
++
++static bool
++share_uniform_ssbo(nir_shader *s)
++{
++   if (s->info.stage != MESA_SHADER_COMPUTE || s->info.internal)
++      return false;
++   nir_function_impl *impl = nir_shader_get_entrypoint(s);
++   nir_metadata_require(impl, nir_metadata_divergence | nir_metadata_instr_index);
++   bool progress = false;
++   nir_foreach_block_reverse_safe(block, impl)
++   {
++      progress |= share_uniform_block(block);
++   }
++   nir_progress(progress, impl, nir_metadata_none);
++   if (progress)
++      nir_lower_phis_to_scalar(s, NULL, NULL);
++   return progress;
++}
+ 
+ /* For use by binning_pass shaders, where const_state is const, but expected
+  * to be already set up when we compiled the corresponding non-binning variant
+@@ -1815,6 +1921,9 @@
+        !(ir3_shader_debug & IR3_DBG_NOPREAMBLE))
+       progress |= OPT(s, ir3_nir_opt_preamble, so);
+ 
++   if (so->compare_uniform_reads)
++      progress |= OPT(s, share_uniform_ssbo);
++
+    if (so->compiler->info->props.load_shader_consts_via_preamble)
+       progress |= OPT(s, ir3_nir_lower_driver_params_to_ubo, so);
+ 
+--- a/src/freedreno/ir3/ir3_shader.c
++++ b/src/freedreno/ir3/ir3_shader.c
+@@ -638,6 +638,46 @@
+    return false;
+ }
+ 
++static void
++init_variant_inputs(struct ir3_shader *shader, struct ir3_shader_variant *v)
++{
++   if (ir3_shader_compute(v)) {
++      v->cs.force_linear_dispatch = shader->cs.force_linear_dispatch;
++      v->cs.round_robin_mode = shader->nir->info.occupancy_bounded_workgroup_fairness;
++
++      v->local_size[0] = shader->nir->info.workgroup_size[0];
++      v->local_size[1] = shader->nir->info.workgroup_size[1];
++      v->local_size[2] = shader->nir->info.workgroup_size[2];
++      v->local_size_variable = shader->nir->info.workgroup_size_variable;
++   }
++
++   struct ir3_const_state *const_state = ir3_const_state_mut(v);
++   const_state->num_app_ubos = MAX2(1, shader->nir->info.num_ubos);
++}
++
++static bool
++try_uniform_reads(const struct ir3_shader_variant *v)
++{
++   const struct ir3_info *i = &v->info;
++   return v->type == MESA_SHADER_COMPUTE && v->compiler->gen == 8 &&
++          !v->shader->nir->info.internal && !ir3_shader_override_path &&
++          !v->local_size_variable && i->instrs_count >= 1024 &&
++          i->instrs_per_cat[5] >= 16 && i->max_waves && i->max_waves <= 16 &&
++          !i->stp_count && !i->ldp_count;
++}
++
++static bool
++prefer_uniform_reads(const struct ir3_info *base, const struct ir3_info *alt)
++{
++   return alt->subgroup_size == base->subgroup_size &&
++          alt->max_waves >= base->max_waves + 2 &&
++          !alt->stp_count && !alt->ldp_count &&
++          alt->instrs_per_cat[5] <= base->instrs_per_cat[5] &&
++          alt->instrs_per_cat[6] <= base->instrs_per_cat[6] &&
++          alt->sstall + alt->systall <= base->sstall + base->systall &&
++          alt->instrs_count * 100ull <= base->instrs_count * 103ull;
++}
++
+ static struct ir3_shader_variant *
+ create_variant(struct ir3_shader *shader, const struct ir3_shader_key *key,
+                bool write_disasm, void *mem_ctx)
+@@ -674,24 +714,32 @@
+       shader->nir_finalized = true;
+    }
+ 
+-   if (ir3_shader_compute(v)) {
+-      v->cs.force_linear_dispatch = shader->cs.force_linear_dispatch;
+-      v->cs.round_robin_mode = shader->nir->info.occupancy_bounded_workgroup_fairness;
+-
+-      v->local_size[0] = shader->nir->info.workgroup_size[0];
+-      v->local_size[1] = shader->nir->info.workgroup_size[1];
+-      v->local_size[2] = shader->nir->info.workgroup_size[2];
+-      v->local_size_variable = shader->nir->info.workgroup_size_variable;
+-   }
+-
+-   struct ir3_const_state *const_state = ir3_const_state_mut(v);
+-   const_state->num_app_ubos = MAX2(1, shader->nir->info.num_ubos);
++   init_variant_inputs(shader, v);
+ 
+    if (!compile_variant(shader, v))
+       goto fail;
+ 
+    if (needs_binning_variant(v) && !compile_variant(shader, v->binning))
+       goto fail;
++
++   if (try_uniform_reads(v)) {
++      struct ir3_shader_variant *alt = alloc_variant(shader, key, NULL, mem_ctx);
++      if (alt) {
++         alt->compare_uniform_reads = true;
++         alt->disasm_info.write_disasm = write_disasm;
++         init_variant_inputs(shader, alt);
++         if (compile_variant(shader, alt) && prefer_uniform_reads(&v->info, &alt->info)) {
++            if (v->disasm_info.nir) {
++               ralloc_steal(alt, v->disasm_info.nir);
++               alt->disasm_info.nir = v->disasm_info.nir;
++            }
++            ralloc_free(v);
++            v = alt;
++         } else {
++            ralloc_free(alt);
++         }
++      }
++   }
+ 
+    ir3_disk_cache_store(shader, v);
+ 
+--- a/src/freedreno/ir3/ir3_shader.h
++++ b/src/freedreno/ir3/ir3_shader.h
+@@ -652,6 +652,7 @@
+     * which is pointed to by so->binning:
+     */
+    bool binning_pass;
++   bool compare_uniform_reads;
+    //	union {
+    struct ir3_shader_variant *binning;
+    struct ir3_shader_variant *nonbinning;

@@ -1,0 +1,124 @@
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -14039,12 +14039,76 @@
+     return true;
+ }
+ 
++static bool d3d12_command_list_try_resource_barrier(struct d3d12_command_list *list,
++        const struct d3d12_command_list_barrier_batch *batch, const struct d3d12_resource *resource)
++{
++    const VkAccessFlags2 supported = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
++            VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT |
++            VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT |
++            VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
++    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
++    const VkMemoryBarrier2 *memory = &batch->vk_memory_barrier;
++    VkBufferMemoryBarrier2 buffer;
++    VkImageMemoryBarrier2 image;
++    VkDependencyInfo dep;
++
++    /* Turnip treats global shader accesses as potentially sparse aliases, but
++     * can use the actual creation flags for a resource-scoped dependency. */
++    if (!resource || batch->image_barrier_count || !memory->srcStageMask || !memory->dstStageMask ||
++            !((memory->srcAccessMask | memory->dstAccessMask) & VK_ACCESS_2_SHADER_WRITE_BIT) ||
++            ((memory->srcAccessMask | memory->dstAccessMask) & ~supported) ||
++            (resource->flags & (VKD3D_RESOURCE_RESERVED | VKD3D_RESOURCE_EXTERNAL |
++                    VKD3D_RESOURCE_LINEAR_STAGING_COPY | VKD3D_RESOURCE_ACCELERATION_STRUCTURE)) ||
++            list->device->device_info.vulkan_1_2_properties.driverID != VK_DRIVER_ID_MESA_TURNIP ||
++            !list->device->device_info.features2.features.sparseResidencyAliased ||
++            VKD3D_CONFIG_FLAG_IS_SET(SKIP_DRIVER_WORKAROUNDS))
++        return false;
++
++    memset(&dep, 0, sizeof(dep));
++    dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
++    if (d3d12_resource_is_buffer(resource))
++    {
++        if (!resource->mem.resource.vk_buffer || !resource->desc.Width)
++            return false;
++        memset(&buffer, 0, sizeof(buffer));
++        buffer.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
++        buffer.srcStageMask = memory->srcStageMask;
++        buffer.srcAccessMask = memory->srcAccessMask;
++        buffer.dstStageMask = memory->dstStageMask;
++        buffer.dstAccessMask = memory->dstAccessMask;
++        buffer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++        buffer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++        buffer.buffer = resource->mem.resource.vk_buffer;
++        buffer.offset = resource->mem.offset;
++        buffer.size = resource->desc.Width;
++        dep.bufferMemoryBarrierCount = 1;
++        dep.pBufferMemoryBarriers = &buffer;
++    }
++    else
++    {
++        if (!resource->res.vk_image || resource->format->vk_aspect_mask != VK_IMAGE_ASPECT_COLOR_BIT ||
++                !(resource->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
++            return false;
++        vk_image_memory_barrier_for_transition(&image, resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
++                VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
++                memory->srcStageMask, memory->srcAccessMask, memory->dstStageMask, memory->dstAccessMask, 0);
++        dep.imageMemoryBarrierCount = 1;
++        dep.pImageMemoryBarriers = &image;
++    }
++
++    d3d12_command_list_check_end_of_command_list_cleanup(list);
++    VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dep));
++    return true;
++}
++
+ static void STDMETHODCALLTYPE d3d12_command_list_ResourceBarrier(d3d12_command_list_iface *iface,
+         UINT barrier_count, const D3D12_RESOURCE_BARRIER *barriers)
+ {
+     struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+     struct d3d12_command_list_barrier_batch batch;
++    const struct d3d12_resource *scope = NULL;
+     bool have_split_barriers = false;
++    bool scope_allowed;
+     unsigned int i, j;
+ 
+     TRACE("iface %p, barrier_count %u, barriers %p.\n", iface, barrier_count, barriers);
+@@ -14064,6 +14128,13 @@
+ 
+     /* Barriers inside render passes are allowed for timetraveling barrier reasons ... */
+     d3d12_command_list_check_render_pass_validation(list, NULL, true);
++
++    scope_allowed = barrier_count == 1 && barriers[0].Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE &&
++            !list->cmd.clear_uav.has_clear_command && !list->cmd.clear_uav.has_shader_command &&
++            !list->cmd.clear_uav.has_global_barrier && !list->cmd.clear_uav.num_pending_image_clears;
++#ifdef VKD3D_ENABLE_DESCRIPTOR_QA
++    scope_allowed = false;
++#endif
+ 
+     for (i = 0; i < barrier_count; ++i)
+     {
+@@ -14229,6 +14300,9 @@
+                     if (transition->StateBefore == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+                         d3d12_command_list_consume_clear_uav_barrier_batch(list, &batch, preserve_resource, NULL);
+ 
++                    if (scope_allowed)
++                        scope = preserve_resource;
++
+                     d3d12_command_list_barrier_batch_add_global_transition(list, &batch,
+                             transition_src_stage_mask, transition_src_access,
+                             transition_dst_stage_mask, transition_dst_access);
+@@ -14283,8 +14357,8 @@
+                         &batch.vk_memory_barrier.dstStageMask,
+                         &batch.vk_memory_barrier.dstAccessMask);
+ 
+-                /* FIXME: Emit a normal image barrier if preserve resource is not NULL?
+-                 * Don't need to add more dstStages since it's already done by the commands above anyway. */
++                if (scope_allowed && state_mask == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
++                    scope = preserve_resource;
+                 d3d12_command_list_consume_clear_uav_global_barrier(&list->cmd.clear_uav, &batch.vk_memory_barrier, 0);
+                 list->cmd.clear_uav.has_visible_clear_stage = false;
+ 
+@@ -14367,7 +14441,8 @@
+             d3d12_command_list_track_resource_usage(list, preserve_resource, true);
+     }
+ 
+-    d3d12_command_list_barrier_batch_end(list, &batch);
++    if (!scope || !d3d12_command_list_try_resource_barrier(list, &batch, scope))
++        d3d12_command_list_barrier_batch_end(list, &batch);
+ 
+     /* Vulkan doesn't support split barriers. */
+     if (have_split_barriers)

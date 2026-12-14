@@ -13,3 +13,6 @@ app/src/main/assets/desktop-removal/*.txt text eol=lf
 
 app/src/main/resources/ea/graphql/*.gql -text
 app/src/main/assets/agent/* text eol=lf
+
+# Preserve context lines in the experimental unified diffs.
+tools/experiments/**/*.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab

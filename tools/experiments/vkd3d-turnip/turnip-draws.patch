@@ -1,0 +1,195 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -689,6 +689,7 @@
+ 
+    uint32_t total_renderpasses;
+    uint32_t total_dispatches;
++   bool sample_draw;
+ 
+    unsigned tile_render_pass_count;
+    bool renderpass_cb_disabled;
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8828,13 +8828,15 @@
+                 struct tu_cs *cs,
+                 bool indexed,
+                 /* note: draw_count is 0 for indirect */
+-                uint32_t draw_count)
++                uint32_t draw_count, uint32_t instances = 0)
+ {
+    const struct tu_program_state *program = cmd->state.program;
+    struct tu_render_pass_state *rp = &cmd->state.rp;
+ 
+-   trace_start_draw(
+-      &cmd->rp_trace, &cmd->draw_cs, cmd, draw_count,
++   cmd->state.sample_draw = p_atomic_read_relaxed(&cmd->device->vk.current_frame) % 11 == 0;
++   if (cmd->state.sample_draw)
++      trace_start_draw(
++      &cmd->rp_trace, &cmd->draw_cs, cmd, draw_count, instances, indexed, cmd->state.dirty,
+       const_cast<char *>(program->stage_blake3[MESA_SHADER_VERTEX]),
+       const_cast<char *>(program->stage_blake3[MESA_SHADER_TESS_CTRL]),
+       const_cast<char *>(program->stage_blake3[MESA_SHADER_TESS_EVAL]),
+@@ -9524,7 +9526,7 @@
+       iova += (uint64_t)chunk * stride;
+       draw_id_offset += chunk;
+    } while (remaining > 0);
+-   trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+ }
+ 
+ /* Multi-draws as the Qualcomm driver sends them (DriverLab recording): CP_DRAW_INDIRECT_MULTI
+@@ -9576,7 +9578,7 @@
+       iova += (uint64_t)chunk * stride;
+       draw_id_offset += chunk;
+    } while (remaining > 0);
+-   trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+ }
+ 
+ template <chip CHIP>
+@@ -9602,14 +9604,14 @@
+ 
+    tu6_emit_vs_params(cmd, NULL, 0, firstVertex, firstInstance);
+ 
+-   tu6_draw_common<CHIP>(cmd, cs, false, vertexCount);
++   tu6_draw_common<CHIP>(cmd, cs, false, vertexCount, instanceCount);
+ 
+    tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 3);
+    tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
+    tu_cs_emit(cs, instanceCount);
+    tu_cs_emit(cs, vertexCount);
+ 
+-   trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+ }
+ TU_GENX(tu_CmdDraw);
+ 
+@@ -9672,7 +9674,7 @@
+    }
+ 
+    if (i != 0)
+-      trace_end_draw(&cmd->rp_trace, cs);
++      if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+ }
+ TU_GENX(tu_CmdDrawMultiEXT);
+ 
+@@ -9731,7 +9733,7 @@
+ 
+    tu6_emit_vs_params(cmd, NULL, 0, vertexOffset, firstInstance);
+ 
+-   tu6_draw_common<CHIP>(cmd, cs, true, indexCount);
++   tu6_draw_common<CHIP>(cmd, cs, true, indexCount, instanceCount);
+ 
+    if (tu_indexed_draw_can_split<CHIP>(cmd, indexCount, instanceCount)) {
+       const uint32_t chunk = cmd->device->indexed_draw_chunk;
+@@ -9747,7 +9749,7 @@
+          tu_cs_emit_pkt7(cs, CP_WAIT_FOR_IDLE, 0);
+          offset += count;
+       }
+-      trace_end_draw(&cmd->rp_trace, cs);
++      if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+       return;
+    }
+ 
+@@ -9759,7 +9761,7 @@
+    tu_cs_emit_qw(cs, cmd->state.index_va);
+    tu_cs_emit(cs, cmd->state.max_index_count);
+ 
+-   trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+ }
+ TU_GENX(tu_CmdDrawIndexed);
+ 
+@@ -9829,7 +9831,7 @@
+    }
+ 
+    if (i != 0)
+-      trace_end_draw(&cmd->rp_trace, cs);
++      if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+ }
+ TU_GENX(tu_CmdDrawMultiIndexedEXT);
+ 
+@@ -9908,7 +9910,7 @@
+          tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
+          tu_cs_emit_qw(cs, indirect_va + (uint64_t) i * stride);
+       }
+-      trace_end_draw(&cmd->rp_trace, cs);
++      if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+       return;
+    }
+ 
+@@ -9936,7 +9938,7 @@
+       draw_id_offset += chunk;
+    } while (remaining > 0);
+ 
+-   trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+ }
+ TU_GENX(tu_CmdDrawIndirect);
+ 
+@@ -9969,7 +9971,7 @@
+          tu_cs_emit(cs, cmd->state.max_index_count);
+          tu_cs_emit_qw(cs, indirect_va + (uint64_t) i * stride);
+       }
+-      trace_end_draw(&cmd->rp_trace, cs);
++      if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+       return;
+    }
+ 
+@@ -9999,7 +10001,7 @@
+       draw_id_offset += chunk;
+    } while (remaining > 0);
+ 
+-   trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+ }
+ TU_GENX(tu_CmdDrawIndexedIndirect);
+ 
+@@ -10155,7 +10157,7 @@
+       tu_cs_emit(cs, stride);
+    }
+ 
+-   trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+ }
+ TU_GENX(tu_CmdDrawIndirectCount);
+ 
+@@ -10208,7 +10210,7 @@
+       tu_cs_emit(cs, stride);
+    }
+ 
+-   trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+ }
+ TU_GENX(tu_CmdDrawIndexedIndirectCount);
+ 
+@@ -10258,7 +10260,7 @@
+    tu_cs_emit(cs, counterOffset);
+    tu_cs_emit(cs, vertexStride);
+ 
+-   trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+ }
+ TU_GENX(tu_CmdDrawIndirectByteCountEXT);
+ 
+@@ -11290,7 +11292,7 @@
+       }
+    }
+ 
+-   trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
+ }
+ 
+ template <chip CHIP>
+--- a/src/freedreno/vulkan/tu_tracepoints.py
++++ b/src/freedreno/vulkan/tu_tracepoints.py
+@@ -157,6 +157,9 @@
+ 
+ begin_end_tp('draw',
+              [Arg(type='uint32_t', var='count', c_format='%u'),
++              Arg(type='uint32_t', var='instances', c_format='%u'),
++              Arg(type='uint32_t', var='indexed', c_format='%u'),
++              Arg(type='uint32_t', var='dirty', c_format='%u'),
+               Arg(type='tu_sha1_str', var='vs_sha1',  c_format='%s',
+                   copy_func='strcpy'),
+               Arg(type='tu_sha1_str', var='tcs_sha1',  c_format='%s',

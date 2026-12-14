@@ -1,0 +1,70 @@
+--- a/src/freedreno/ir3/ir3.c
++++ b/src/freedreno/ir3/ir3.c
+@@ -314,7 +314,8 @@
+ /* Get the maximum number of waves that could be launched limited by reg size.
+  * With A8XX_WAVE_PAIR_ENABLE FS waves get registers two pairs at a time,
+  * so FS can't use the space left over that is smaller than that, unless only
+- * one pair fits at all. Waves of other stages can, so it is not lost.
++ * one pair fits at all. Turnip on A8xx can select single-pair dispatch
++ * after allocation if this would constrain the shader.
+  */
+ unsigned
+ ir3_get_reg_dependent_max_waves(const struct ir3_compiler *compiler,
+@@ -327,7 +328,7 @@
+    unsigned pairs = compiler->reg_size_vec4 /
+                     (reg_count * (double_threadsize ? 2 : 1));
+ 
+-   if (stage == MESA_SHADER_FRAGMENT &&
++   if (stage == MESA_SHADER_FRAGMENT && compiler->gen != 8 &&
+        compiler->info->props.has_fs_wave_pair_mode && pairs > 1)
+       pairs = ROUND_DOWN_TO(pairs, 2);
+ 
+--- a/src/freedreno/ir3/ir3_nir_lower_io_offsets.c
++++ b/src/freedreno/ir3/ir3_nir_lower_io_offsets.c
+@@ -435,7 +435,7 @@
+    const struct shader_info *info =
+       &intr->instr.block->impl->function->shader->info;
+    if (info->stage != MESA_SHADER_COMPUTE ||
+-       info->workgroup_size_variable || info->workgroup_size[1] <= 1)
++       info->workgroup_size_variable)
+       return false;
+ 
+    nir_cf_node *node = intr->instr.block->cf_node.parent;
+@@ -463,6 +463,8 @@
+       return false;
+ 
+    uint32_t stride = nir_scalar_as_uint(scale);
++   if (info->workgroup_size[1] <= 1 && stride < 64)
++      return false;
+    return stride > 1 && !util_is_power_of_two_nonzero(stride);
+ }
+ 
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -2814,13 +2814,23 @@
+             sysval_regs += 2;
+       }
+ 
++      const auto *dev_info = cs->device->physical_device->info;
++      bool pair_mode = dev_info->props.has_fs_wave_pair_mode;
++      if (CHIP == A8XX && pair_mode) {
++         /* Match the allocation units in ir3_collect_info. A leftover pair
++          * helps only if another hardware limit does not already bind. */
++         const unsigned regs = fs->info.max_reg + 1 + (fs->info.max_half_reg + 2) / 2;
++         const unsigned footprint = regs * (fs->info.double_threadsize ? 2 : 1);
++         const unsigned pairs = footprint ? dev_info->props.reg_size_vec4 / footprint : 0;
++         if (pairs > 1 && (pairs & 1) &&
++             fs->info.max_waves > int((pairs - 1) * dev_info->wave_granularity))
++            pair_mode = false;
++      }
+       tu_cs_emit_regs(cs, SP_PS_CNTL_1(CHIP,
+          .sysval_regs_count = sysval_regs,
+          .defer_wave_alloc_dis = true,
+          .evict_buf_mode = 1,
+-         .wave_pair_mode = cs->device->physical_device->info->props.has_fs_wave_pair_mode
+-                              ? A8XX_WAVE_PAIR_ENABLE
+-                              : A8XX_WAVE_PAIR_DISABLE,
++         .wave_pair_mode = pair_mode ? A8XX_WAVE_PAIR_ENABLE : A8XX_WAVE_PAIR_DISABLE,
+       ));
+    }
+ 

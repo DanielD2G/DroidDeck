@@ -1,0 +1,15 @@
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -2132,7 +2132,11 @@
+       vk_outarray_append_typed(VkQueueFamilyProperties2, &out, p) {
+          p->queueFamilyProperties = *family->properties;
+ 
+-         if (pdevice->emulate_second_queue == static_cast<int>(i))
++         if (pdevice->emulate_second_queue == static_cast<int>(i) ||
++             (pdevice->emulate_second_queue < 0 && family->type == TU_QUEUE_GFX &&
++              pdevice->info->chip == A8XX && is_kgsl(pdevice->instance) &&
++              p->queueFamilyProperties.queueCount == 1 &&
++              debug_get_bool_option("DD_LAB_KGSL_PEER", false)))
+             p->queueFamilyProperties.queueCount = 2;
+ 
+          vk_foreach_struct(sType, ext, p->pNext) {

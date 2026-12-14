@@ -1,0 +1,255 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -5813,6 +5813,7 @@
+    vk_cmd_set_dynamic_graphics_state(&cmd->vk,
+                                      &gfx_pipeline->dynamic_state);
+    cmd->state.program = &pipeline->program;
++   cmd->state.instance_root = pipeline->uniform_instance ? pipeline : NULL;
+
+    cmd->state.load_state = pipeline->load_state;
+    cmd->state.prim_order_gmem = pipeline->prim_order.state_gmem;
+@@ -9729,6 +9730,42 @@
+       return;
+    }
+
++   struct tu_pipeline *root = cmd->state.instance_root;
++   if (root && indexCount >= 512 && instanceCount && instanceCount <= (indexCount < 2048 ? 4u : 16u) &&
++       !cmd->device->split_indexed_draws && !cmd->state.sw_multiview &&
++       cmd->vk.dynamic_graphics_state.ia.primitive_topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST &&
++       !cmd->vk.dynamic_graphics_state.ia.primitive_restart_enable) {
++      if (TU_DEBUG(STARTUP)) {
++         static int reported;
++         if (!p_atomic_read_relaxed(&reported) && !p_atomic_cmpxchg(&reported, 0, 1))
++            mesa_logi("Turnip uniform instance active, indices=%u instances=%u",
++                      indexCount, instanceCount);
++      }
++      tu_CmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
++                         tu_pipeline_to_handle(root->uniform_instance));
++      for (uint32_t i = 0; i < instanceCount; i++) {
++         tu6_emit_vs_params(cmd, NULL, firstInstance + i, vertexOffset, firstInstance);
++         if (i == 0)
++            tu6_draw_common<CHIP>(cmd, cs, true, indexCount);
++         if (cmd->state.dirty & TU_CMD_DIRTY_VS_PARAMS) {
++            tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3);
++            tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_PARAMS, cmd->state.vs_params);
++            cmd->state.dirty &= ~TU_CMD_DIRTY_VS_PARAMS;
++         }
++         tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 7);
++         tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
++         tu_cs_emit(cs, 1);
++         tu_cs_emit(cs, indexCount);
++         tu_cs_emit(cs, firstIndex);
++         tu_cs_emit_qw(cs, cmd->state.index_va);
++         tu_cs_emit(cs, cmd->state.max_index_count);
++      }
++      trace_end_draw(&cmd->rp_trace, cs);
++      tu_CmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
++                         tu_pipeline_to_handle(root));
++      return;
++   }
++
+    tu6_emit_vs_params(cmd, NULL, 0, vertexOffset, firstInstance);
+
+    tu6_draw_common<CHIP>(cmd, cs, true, indexCount);
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -498,6 +498,7 @@
+    struct tu_shader *shaders[MESA_SHADER_MESH_STAGES];
+
+    const struct tu_program_state *program;
++   struct tu_pipeline *instance_root;
+
+    struct tu_render_pass_state rp;
+
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -275,6 +275,7 @@
+    const VkAllocationCallbacks *alloc;
+    const VkGraphicsPipelineCreateInfo *create_info;
+    VkPipelineCreateFlags2KHR create_flags;
++   bool uniform_instance;
+
+    struct tu_pipeline_layout layout;
+
+@@ -1847,6 +1848,7 @@
+    bool cache_hit = false;
+
+    struct tu_shader_key keys[ARRAY_SIZE(stage_infos)] = { };
++   keys[MESA_SHADER_VERTEX].uniform_instance = builder->uniform_instance;
+    for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
+         stage < ARRAY_SIZE(keys); stage = static_cast<mesa_shader_stage>(stage + 1)) {
+       keys[stage].version =
+@@ -2251,7 +2253,7 @@
+    }
+
+    pipeline_feedback.duration = os_time_get_nano() - pipeline_start;
+-   if (creation_feedback) {
++   if (creation_feedback && !builder->uniform_instance) {
+       *creation_feedback->pPipelineCreationFeedback = pipeline_feedback;
+
+       for (uint32_t i = 0; i < creation_feedback->pipelineStageCreationFeedbackCount; i++) {
+@@ -4609,6 +4611,10 @@
+                    struct tu_device *dev,
+                    const VkAllocationCallbacks *alloc)
+ {
++   if (pipeline->uniform_instance) {
++      tu_pipeline_finish(pipeline->uniform_instance, dev, alloc);
++      vk_object_free(&dev->vk, alloc, pipeline->uniform_instance);
++   }
+    tu_cs_finish(&pipeline->cs);
+    TU_RMV(resource_destroy, dev, &pipeline->bo);
+
+@@ -5000,6 +5006,70 @@
+    }
+ }
+
++static bool
++tu_try_uniform_instance(const struct tu_pipeline *pipeline,
++                        const VkGraphicsPipelineCreateInfo *info,
++                        VkPipelineCreateFlags2KHR flags)
++{
++   if (pipeline->type != TU_PIPELINE_GRAPHICS ||
++       pipeline->active_stages != (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT) ||
++       info->stageCount != 2 || !info->pVertexInputState ||
++       flags & (VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_KHR |
++                VK_PIPELINE_CREATE_2_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR |
++                VK_PIPELINE_CREATE_2_CAPTURE_STATISTICS_BIT_KHR) ||
++       vk_find_struct_const(info->pNext, PIPELINE_LIBRARY_CREATE_INFO_KHR) ||
++       vk_find_struct_const(info->pNext, GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT))
++      return false;
++   if (info->pDynamicState) {
++      for (unsigned i = 0; i < info->pDynamicState->dynamicStateCount; i++) {
++         if (info->pDynamicState->pDynamicStates[i] == VK_DYNAMIC_STATE_VERTEX_INPUT_EXT)
++            return false;
++      }
++   }
++   const VkPipelineVertexInputStateCreateInfo *vi = info->pVertexInputState;
++   const VkPipelineVertexInputDivisorStateCreateInfoKHR *divisors =
++      vk_find_struct_const(vi->pNext, PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_KHR);
++   for (unsigned i = 0; i < vi->vertexBindingDescriptionCount; i++) {
++      const auto &binding = vi->pVertexBindingDescriptions[i];
++      if (binding.inputRate == VK_VERTEX_INPUT_RATE_VERTEX)
++         continue;
++      bool fixed = false;
++      if (divisors) {
++         for (unsigned j = 0; j < divisors->vertexBindingDivisorCount; j++) {
++            const auto &entry = divisors->pVertexBindingDivisors[j];
++            if (entry.binding == binding.binding)
++               fixed = entry.divisor == 0;
++         }
++      }
++      if (!fixed)
++         return false;
++   }
++   const struct tu_shader *vs = pipeline->shaders[MESA_SHADER_VERTEX];
++   const struct ir3_shader_variant *v = vs->variant;
++   const struct ir3_shader_variant *fs = pipeline->shaders[MESA_SHADER_FRAGMENT]->variant;
++   return v && fs && !vs->view_mask && !vs->safe_const_variant &&
++          v->has_no_side_effects && !v->stream_output.num_outputs &&
++          !fs->reads_primid && ir3_find_sysval_regid(v, SYSTEM_VALUE_INSTANCE_ID) != regid(63, 0) &&
++          v->info.instrs_per_cat[5] >= 4;
++}
++
++static bool
++tu_use_uniform_instance(const struct tu_pipeline *pipeline,
++                        const struct tu_pipeline *candidate)
++{
++   const struct tu_shader *vs = candidate->shaders[MESA_SHADER_VERTEX];
++   const struct ir3_info *base = &pipeline->shaders[MESA_SHADER_VERTEX]->variant->info;
++   const struct ir3_info *test = &vs->variant->info;
++   const struct ir3_const_state *cs = &candidate->program.link[MESA_SHADER_VERTEX].const_state;
++   return ir3_const_can_upload(&cs->allocs, IR3_CONST_ALLOC_DRIVER_PARAMS,
++                               candidate->program.link[MESA_SHADER_VERTEX].constlen) &&
++          cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 &&
++          !vs->safe_const_variant && test->max_waves >= base->max_waves &&
++          !test->stp_count && !test->ldp_count &&
++          test->instrs_per_cat[5] + 4 <= base->instrs_per_cat[5] &&
++          test->instrs_count * 10 < base->instrs_count * 9;
++}
++
+ template <chip CHIP>
+ static VkResult
+ tu_graphics_pipeline_create(VkDevice device,
+@@ -5023,6 +5093,24 @@
+    tu_pipeline_builder_finish(&builder);
+
+    if (result == VK_SUCCESS) {
++      if (CHIP == A8XX && !ir3_a850_draw_param_sysvals &&
++          dev->compiler->options.lower_draw_id &&
++          tu_try_uniform_instance(pipeline, pCreateInfo, flags)) {
++         tu_pipeline_builder_init_graphics(&builder, dev, cache, pCreateInfo,
++                                           flags, pAllocator);
++         builder.uniform_instance = true;
++         struct tu_pipeline *candidate = NULL;
++         VkResult ret = tu_pipeline_builder_build<CHIP>(&builder, &candidate);
++         tu_pipeline_builder_finish(&builder);
++         if (ret == VK_SUCCESS) {
++            if (tu_use_uniform_instance(pipeline, candidate)) {
++               pipeline->uniform_instance = candidate;
++            } else {
++               tu_pipeline_finish(candidate, dev, pAllocator);
++               vk_object_free(&dev->vk, pAllocator, candidate);
++            }
++         }
++      }
+       TU_RMV(graphics_pipeline_create, dev, tu_pipeline_to_graphics(pipeline));
+
+       *pPipeline = tu_pipeline_to_handle(pipeline);
+--- a/src/freedreno/vulkan/tu_pipeline.h
++++ b/src/freedreno/vulkan/tu_pipeline.h
+@@ -197,6 +197,7 @@
+ {
+    struct vk_object_base base;
+    enum tu_pipeline_type type;
++   struct tu_pipeline *uniform_instance;
+
+    struct tu_cs cs;
+    struct tu_suballoc_bo bo;
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3884,6 +3884,33 @@
+       }
+    }
+
++   if (key->uniform_instance && nir->info.stage == MESA_SHADER_VERTEX) {
++      nir_function_impl *impl = nir_shader_get_entrypoint(nir);
++      nir_builder b = nir_builder_create(impl);
++      nir_foreach_block (block, impl) {
++         nir_foreach_instr_safe (instr, block) {
++            if (instr->type != nir_instr_type_intrinsic)
++               continue;
++            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++            if (intr->intrinsic != nir_intrinsic_load_instance_id &&
++                intr->intrinsic != nir_intrinsic_load_draw_id)
++               continue;
++            /* A direct draw exposes DrawID zero. Its parameter carries the
++             * absolute instance index while BaseInstance stays unchanged.
++             */
++            b.cursor = nir_before_instr(instr);
++            nir_def *value = intr->intrinsic == nir_intrinsic_load_instance_id
++               ? nir_load_draw_id(&b) : nir_imm_int(&b, 0);
++            nir_def_replace(&intr->def, value);
++         }
++      }
++      nir_progress(true, impl, nir_metadata_control_flow);
++      NIR_PASS(_, nir, nir_opt_cse);
++      NIR_PASS(_, nir, nir_opt_algebraic);
++      NIR_PASS(_, nir, nir_opt_dce);
++      nir_shader_gather_info(nir, impl);
++   }
++
+    struct ir3_const_allocations const_allocs = {};
+    NIR_PASS(_, nir, tu_lower_io, dev, shader, ir3_key, layout,
+             key->read_only_input_attachments, key->dynamic_renderpass,
+--- a/src/freedreno/vulkan/tu_shader.h
++++ b/src/freedreno/vulkan/tu_shader.h
+@@ -146,7 +146,8 @@
+    bool lower_view_index_to_device_index : 1;
+    bool custom_resolve : 1;
+    bool emulate_alpha_to_coverage : 1;
+-   uint32_t padding : 23;
++   bool uniform_instance : 1;
++   uint32_t padding : 22;
+
+    enum ir3_wavesize_option api_wavesize, real_wavesize;
+

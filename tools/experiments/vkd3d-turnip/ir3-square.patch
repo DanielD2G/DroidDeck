@@ -1,0 +1,94 @@
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -1128,6 +1128,80 @@
+    s->info.io_lowered = true;
+ }
+
++static bool
++ir3_square_local_id(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   if (intr->intrinsic != nir_intrinsic_load_local_invocation_id)
++      return false;
++
++   /* A tiled wave visits four 4x4 tiles in X. Swap adjacent tile
++    * coordinates so the wave covers an 8x8 square. This is its own inverse.
++    */
++   b->cursor = nir_after_instr(&intr->instr);
++   nir_def *x = nir_channel(b, &intr->def, 0);
++   nir_def *y = nir_channel(b, &intr->def, 1);
++   nir_def *z = nir_channel(b, &intr->def, 2);
++   nir_def *u = nir_ior(b, nir_iand_imm(b, x, ~8u),
++                        nir_ishl_imm(b, nir_iand_imm(b, y, 4), 1));
++   nir_def *v = nir_ior(b, nir_iand_imm(b, y, ~4u),
++                        nir_ushr_imm(b, nir_iand_imm(b, x, 8), 1));
++   nir_def_rewrite_uses_after(&intr->def, nir_vec3(b, u, v, z));
++   return true;
++}
++
++static bool
++ir3_square_waves(nir_shader *s)
++{
++   const struct shader_info *info = &s->info;
++   if (info->stage != MESA_SHADER_COMPUTE || info->internal ||
++       info->workgroup_size_variable || info->shared_size ||
++       info->uses_wide_subgroup_intrinsics ||
++       info->derivative_group != DERIVATIVE_GROUP_NONE ||
++       !info->workgroup_size[0] || info->workgroup_size[0] % 16 ||
++       !info->workgroup_size[1] || info->workgroup_size[1] % 8 ||
++       info->workgroup_size[2] != 1)
++      return false;
++
++   bool branch = false, tex = false;
++   nir_foreach_function_impl (impl, s) {
++      nir_foreach_block (block, impl) {
++         branch |= nir_block_get_following_if(block) != NULL;
++         nir_foreach_instr (instr, block) {
++            tex |= instr->type == nir_instr_type_tex;
++            if (instr->type != nir_instr_type_intrinsic)
++               continue;
++
++            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++            if (nir_intrinsic_has_semantic(intr, NIR_INTRINSIC_SUBGROUP))
++               return false;
++
++            switch (intr->intrinsic) {
++            case nir_intrinsic_load_local_invocation_index:
++            case nir_intrinsic_load_global_invocation_index:
++            case nir_intrinsic_load_global_invocation_id:
++            case nir_intrinsic_load_subgroup_invocation:
++            case nir_intrinsic_load_subgroup_id:
++            case nir_intrinsic_load_subgroup_size:
++            case nir_intrinsic_load_num_subgroups:
++            case nir_intrinsic_load_subgroup_eq_mask:
++            case nir_intrinsic_load_subgroup_lt_mask:
++            case nir_intrinsic_load_subgroup_le_mask:
++            case nir_intrinsic_load_subgroup_gt_mask:
++            case nir_intrinsic_load_subgroup_ge_mask:
++            case nir_intrinsic_barrier:
++               return false;
++            default:
++               break;
++            }
++         }
++      }
++   }
++
++   return tex && branch &&
++          nir_shader_intrinsics_pass(s, ir3_square_local_id,
++                                     nir_metadata_control_flow, NULL);
++}
++
+ /**
+  * Late passes that need to be done after pscreen->finalize_nir()
+  */
+@@ -1138,6 +1212,10 @@
+    struct ir3_compiler *compiler = shader->compiler;
+
+    MESA_TRACE_FUNC();
++
++   if (compiler->gen == 8 && compiler->info->threadsize_base == 64 &&
++       !compiler->info->props.supports_double_threadsize)
++      NIR_PASS(_, s, ir3_square_waves);
+
+    if (s->info.stage == MESA_SHADER_FRAGMENT) {
+       /* NOTE: nir_opt_barycentric comes first, since it

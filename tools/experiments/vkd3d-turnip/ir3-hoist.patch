@@ -1,0 +1,80 @@
+--- a/src/compiler/nir/nir.h
++++ b/src/compiler/nir/nir.h
+@@ -7544,6 +7544,11 @@
+     */
+    nir_instr_filter_cb avoid_instr_cb;
+ 
++   /* Extra operations safe to execute once there is a live invocation.
++    * Does not grant permission to run them in a speculative early preamble.
++    */
++   nir_instr_filter_cb can_hoist_cb;
++
+    const void *cb_data;
+ } nir_opt_preamble_options;
+ 
+--- a/src/compiler/nir/nir_opt_preamble.c
++++ b/src/compiler/nir/nir_opt_preamble.c
+@@ -271,7 +271,8 @@
+     * needed since the control flow will be reconstructed in the preamble. But
+     * if we are not, we must be able to speculate instructions to move them.
+     */
+-   if (ctx->nonuniform_cf_nesting > 0 && !instr_can_speculate(instr))
++   if (ctx->nonuniform_cf_nesting > 0 && !instr_can_speculate(instr) &&
++       !(ctx->options->can_hoist_cb && ctx->options->can_hoist_cb(instr, ctx->options->cb_data)))
+       return false;
+ 
+    switch (instr->type) {
+--- a/src/freedreno/ir3/ir3_nir_opt_preamble.c
++++ b/src/freedreno/ir3/ir3_nir_opt_preamble.c
+@@ -278,6 +278,42 @@
+    return intrin->intrinsic == nir_intrinsic_bindless_resource_ir3;
+ }
+ 
++static bool
++ir3_hoist_bound_ssbo(const nir_instr *instr, const void *data)
++{
++   if (instr->type != nir_instr_type_intrinsic)
++      return false;
++   const nir_intrinsic_instr *load = nir_instr_as_intrinsic(instr);
++   if (load->intrinsic != nir_intrinsic_load_ssbo || load->def.bit_size != 32 ||
++       load->def.num_components != 1)
++      return false;
++
++   unsigned access = nir_intrinsic_access(load);
++   if (!(access & ACCESS_CAN_REORDER) || !(access & ACCESS_NON_WRITEABLE) ||
++       (access & (ACCESS_COHERENT | ACCESS_VOLATILE | ACCESS_NON_UNIFORM)) ||
++       !ir3_bindless_resource(load->src[0]))
++      return false;
++
++   /* The descriptor is valid whenever this dispatch has invocations. ISAM.V
++    * bounds-checks the separate byte offset. Keep the original access flags
++    * so an empty dispatch cannot run this read in an early preamble.
++    */
++   nir_def *desc = load->src[0].ssa;
++   nir_block *entry = nir_start_block(nir_cf_node_get_function(&instr->block->cf_node));
++   nir_foreach_use_including_if (use, desc) {
++      if (nir_src_is_if(use))
++         continue;
++      nir_instr *parent = nir_src_use_instr(use);
++      if (parent->block != entry || parent->type != nir_instr_type_intrinsic)
++         continue;
++      nir_intrinsic_instr *other = nir_instr_as_intrinsic(parent);
++      if (other->intrinsic == nir_intrinsic_load_ssbo && use == &other->src[0] &&
++          (nir_intrinsic_access(other) & ACCESS_CAN_REORDER))
++         return true;
++   }
++   return false;
++}
++
+ bool
+ ir3_nir_opt_preamble(nir_shader *nir, struct ir3_shader_variant *v)
+ {
+@@ -304,6 +340,8 @@
+       .preamble_storage_size[nir_preamble_class_general] = max_size,
+       .instr_cost_cb = instr_cost,
+       .avoid_instr_cb = avoid_instr,
++      .can_hoist_cb = v->type == MESA_SHADER_COMPUTE && v->compiler->gen == 8 &&
++                      v->compiler->info->props.has_isam_v ? ir3_hoist_bound_ssbo : NULL,
+       .rewrite_cost_cb = rewrite_cost,
+       .cb_data = v,
+    };

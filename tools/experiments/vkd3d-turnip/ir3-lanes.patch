@@ -1,0 +1,129 @@
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -16,6 +16,111 @@
+ #include "ir3_shader.h"
+ 
+ #include "nir_builtin_builder.h"
++
++static nir_tex_instr *
++uniform_texel_fetch(nir_instr *instr)
++{
++   if (instr->type != nir_instr_type_tex)
++      return NULL;
++   nir_tex_instr *t = nir_instr_as_tex(instr);
++   if (t->op != nir_texop_txf || t->sampler_dim != GLSL_SAMPLER_DIM_BUF ||
++       t->coord_components != 1 || t->texture_non_uniform || t->is_array ||
++       t->is_shadow || t->is_sparse || t->def.num_components != 4 ||
++       t->sampler_non_uniform || t->skip_helpers ||
++       t->def.divergent || t->def.bit_size != 32)
++      return NULL;
++   for (unsigned i = 0; i < t->num_srcs; i++) {
++      if ((t->src[i].src_type != nir_tex_src_coord &&
++           t->src[i].src_type != nir_tex_src_texture_handle &&
++           t->src[i].src_type != nir_tex_src_lod) ||
++          t->src[i].src.ssa->divergent)
++         return NULL;
++   }
++   int c = nir_tex_instr_src_index(t, nir_tex_src_coord);
++   int h = nir_tex_instr_src_index(t, nir_tex_src_texture_handle);
++   return c >= 0 && h >= 0 && t->src[c].src.ssa->bit_size == 32 &&
++          t->src[c].src.ssa->num_components == 1 ? t : NULL;
++}
++
++static bool
++batch_texel_fetches(nir_tex_instr *t)
++{
++   nir_tex_instr *batch[8] = {t};
++   int c = nir_tex_instr_src_index(t, nir_tex_src_coord);
++   nir_def *base = t->src[c].src.ssa;
++   unsigned count = 1;
++   for (nir_instr *next = nir_instr_next(&t->instr); next && count < ARRAY_SIZE(batch);
++        next = nir_instr_next(next)) {
++      if (next->type == nir_instr_type_alu || next->type == nir_instr_type_load_const)
++         continue;
++      nir_tex_instr *u = uniform_texel_fetch(next);
++      if (!u || u->dest_type != t->dest_type || u->num_srcs != t->num_srcs ||
++          u->texture_index != t->texture_index || u->sampler_index != t->sampler_index ||
++          u->can_speculate != t->can_speculate)
++         break;
++      bool same = true;
++      for (unsigned k = 0; k < t->num_srcs; k++)
++         if (u->src[k].src_type != t->src[k].src_type ||
++             ((int)k != c && u->src[k].src.ssa != t->src[k].src.ssa))
++            same = false;
++      if (!same)
++         break;
++      nir_def *offset = u->src[c].src.ssa;
++      if (!nir_def_is_alu(offset))
++         break;
++      nir_alu_instr *add = nir_def_as_alu(offset);
++      if (add->op != nir_op_iadd || add->src[0].src.ssa != base ||
++          add->src[1].src.ssa->num_components != 1 ||
++          !nir_src_is_const(add->src[1].src) || nir_src_as_uint(add->src[1].src) != count)
++         break;
++      batch[count++] = u;
++   }
++   if (count < 4)
++      return false;
++
++   nir_builder b = nir_builder_at(nir_before_instr(&t->instr));
++   /* Clamp surplus invocations to an existing texel, even for a short run at
++    * the very end of a descriptor. */
++   nir_def *lane = nir_umin_imm(&b, nir_load_subgroup_invocation(&b), count - 1);
++   nir_src_rewrite(&t->src[c].src, nir_iadd(&b, base, lane));
++   b.cursor = nir_after_instr(&t->instr);
++   nir_def *v[8];
++   for (unsigned k = 0; k < count; k++)
++      v[k] = nir_read_invocation(&b, &t->def, nir_imm_int(&b, k));
++   nir_def_rewrite_uses_after_instr(&t->def, v[0], nir_def_instr(v[count - 1]));
++   for (unsigned k = 1; k < count; k++)
++      nir_def_rewrite_uses(&batch[k]->def, v[k]);
++   return true;
++}
++
++static bool
++ir3_pack_texel_fetches(nir_shader *s)
++{
++   unsigned lanes = (unsigned)s->info.workgroup_size[0] * s->info.workgroup_size[1] *
++                    s->info.workgroup_size[2];
++   if (s->info.workgroup_size_variable || lanes != 64 || s->info.internal ||
++       s->info.stage != MESA_SHADER_COMPUTE)
++      return false;
++   nir_function_impl *impl = nir_shader_get_entrypoint(s);
++   if (!impl->structured)
++      return false;
++   nir_metadata_require(impl, nir_metadata_divergence);
++   bool progress = false;
++   nir_foreach_block(block, impl) {
++      /* MOVS needs every source lane active. Stop at the first jump so a
++       * return or a halt cannot bypass a source invocation. */
++      if (nir_block_ends_in_jump(block))
++         break;
++      if (block->divergent || block->cf_node.parent->type != nir_cf_node_function)
++         continue;
++      nir_foreach_instr_safe(instr, block) {
++         nir_tex_instr *t = uniform_texel_fetch(instr);
++         if (t && !nir_def_is_unused(&t->def))
++            progress |= batch_texel_fetches(t);
++      }
++   }
++   return nir_progress(progress, impl, nir_metadata_control_flow);
++}
+ 
+ /* For use by binning_pass shaders, where const_state is const, but expected
+  * to be already set up when we compiled the corresponding non-binning variant
+@@ -1841,6 +1946,14 @@
+       progress |= OPT(s, ir3_nir_lower_push_consts_to_preamble, so);
+ 
+    progress |= OPT(s, ir3_nir_lower_preamble, so);
++
++   if (so->compiler->gen == 8 && so->compiler->info->props.has_getfiberid &&
++       so->compiler->info->props.has_movs && s->info.stage == MESA_SHADER_COMPUTE &&
++       OPT(s, ir3_pack_texel_fetches)) {
++      progress = true;
++      OPT(s, nir_opt_dce);
++      OPT(s, nir_opt_cse);
++   }
+ 
+    progress |= OPT(s, nir_lower_amul, ir3_glsl_type_size);
+ 

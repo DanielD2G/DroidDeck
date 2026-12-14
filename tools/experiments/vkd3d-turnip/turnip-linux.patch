@@ -1,0 +1,92 @@
+--- a/src/freedreno/ir3/ir3_nir_lower_driver_params_to_ubo.c
++++ b/src/freedreno/ir3/ir3_nir_lower_driver_params_to_ubo.c
+@@ -99,6 +99,10 @@
+          return false;
+       }
+ 
++      if (v->type == MESA_SHADER_COMPUTE &&
++          param_info.offset < IR3_DP_CS(base_group_x))
++         v->cs.reads_grid_size = true;
++
+       result = load_driver_params_ubo(b, v, components, param_info.offset);
+    }
+    }
+--- a/src/freedreno/ir3/ir3_shader.h
++++ b/src/freedreno/ir3/ir3_shader.h
+@@ -978,6 +978,7 @@
+          bool force_linear_dispatch;
+          bool round_robin_mode;
+          bool writes_3d_image;
++         bool reads_grid_size;
+          uint32_t local_invocation_id;
+          uint32_t work_group_id;
+       } cs;
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -10365,7 +10365,15 @@
+ 
+       uint64_t iova = 0;
+ 
+-      if (!info->indirect) {
++      /* Only the first vec4 depends on indirect arguments. The dispatch
++       * packet itself still reads the grid dimensions from the GPU buffer.
++       */
++      const bool static_params =
++         CHIP >= A8XX && variant->type == MESA_SHADER_COMPUTE &&
++         !info->unaligned && !variant->cs.reads_grid_size &&
++         num_consts > IR3_DP_CS(base_group_x) &&
++         num_consts <= IR3_DP_CS(workgroup_id_x);
++      if (!info->indirect || static_params) {
+          struct ir3_driver_params_cs driver_params =
+             build_driver_params_cs(variant, info);
+ 
+@@ -10592,8 +10600,13 @@
+     */
+    tu_emit_cache_flush<CHIP>(cmd);
+ 
+-   /* note: no reason to have this in a separate IB */
+-   tu_cs_emit_state_ib(cs, tu_emit_consts<CHIP>(cmd, true));
++   if (CHIP >= A8XX) {
++      tu_emit_cs_consts<CHIP>(
++         cmd, cs, shader,
++         tu_get_descriptors_state(cmd, VK_PIPELINE_BIND_POINT_COMPUTE));
++   } else {
++      tu_cs_emit_state_ib(cs, tu_emit_consts<CHIP>(cmd, true));
++   }
+ 
+    tu_emit_compute_driver_params<CHIP>(cmd, cs, shader, info);
+ 
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -5099,6 +5099,8 @@
+ 
+    struct tu_shader_key key = { };
+    key.version = dev->instance->drirc.misc.override_compute_shader_version;
++   key.zero_dispatch_base = CHIP >= A8XX &&
++                            !(flags & VK_PIPELINE_CREATE_2_DISPATCH_BASE_BIT);
+    bool allow_varying_subgroup_size =
+       (stage_info->flags &
+        VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT_EXT);
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3758,7 +3758,7 @@
+       }
+ 
+       const struct nir_lower_compute_system_values_options compute_sysval_options = {
+-         .has_base_workgroup_id = true,
++         .has_base_workgroup_id = !key->zero_dispatch_base,
+       };
+       NIR_PASS(_, nir, nir_lower_compute_system_values,
+                &compute_sysval_options);
+--- a/src/freedreno/vulkan/tu_shader.h
++++ b/src/freedreno/vulkan/tu_shader.h
+@@ -146,7 +146,8 @@
+    bool lower_view_index_to_device_index : 1;
+    bool custom_resolve : 1;
+    bool emulate_alpha_to_coverage : 1;
+-   uint32_t padding : 23;
++   bool zero_dispatch_base : 1;
++   uint32_t padding : 22;
+ 
+    enum ir3_wavesize_option api_wavesize, real_wavesize;
+ 
