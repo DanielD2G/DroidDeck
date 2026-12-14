@@ -17,7 +17,7 @@ sensors=""
 for dir in cooling_device* thermal_zone*; do
     read -r name <"$dir/type" || continue
     case "$name" in
-        kgsl|gpu|cpufreq-*|cpu-cluster*|ddr-cdev|display-fps|thermal-pause-*)
+        kgsl|gpu|cpufreq-*|cpu-cluster*|ddr-cdev|display-fps|thermal-pause-*|pause-cpu*)
             sensors="$sensors $dir/cur_state"
             read -r max <"$dir/max_state"
             echo "sensor $dir $name $max";;
@@ -27,6 +27,15 @@ for dir in cooling_device* thermal_zone*; do
             echo "sensor $dir $name -";;
     esac
 done
+cores=""
+for path in /sys/devices/system/cpu/cpu*/core_ctl/active_cpus; do
+    test -r "$path" || continue
+    dir=${path%/core_ctl/active_cpus}
+    for attr in active_cpus need_cpus max_cpus; do
+        test -r "$dir/core_ctl/$attr" || continue
+        cores="$cores $dir/core_ctl/$attr"
+    done
+done
 tick() {
     read -r now rest </proc/uptime
     echo "${now%.*}${now#*.}"
@@ -34,6 +43,7 @@ tick() {
 start=$(tick)
 end=$((start + SECONDS_TO_RUN * 100))
 next=$start
+battery_at=$start
 while [ "$next" -lt "$end" ]; do
     echo "begin $(tick)"
     for path in $sensors /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq; do
@@ -42,6 +52,23 @@ while [ "$next" -lt "$end" ]; do
             echo "${key##*/} $val"
         fi
     done
+    for path in $cores; do
+        if read -r val <"$path"; then
+            dir=${path%/core_ctl/*}
+            echo "core_ctl.${dir##*/}.${path##*/} $val"
+        fi
+    done
+    if [ "$next" -ge "$battery_at" ]; then
+        dumpsys battery | sed -n '
+            s/^  \([A-Za-z]*\) powered: /battery.powered.\1 /p
+            s/^  status: /battery.status /p
+            s/^  Max charging current: /battery.maxChargingUA /p'
+        path=/sys/class/power_supply/battery/current_now
+        if test -r "$path" && read -r val <"$path"; then
+            echo "battery.currentNowUA $val"
+        fi
+        battery_at=$((next+100))
+    fi
     dumpsys window displays | sed -n 's/.*mCurrentFocus=.* u[0-9]* \([^/ ]*\)\/.*/focus \1/p'
     cmd game list-modes PACKAGE | sed -n 's/^.*current mode: \([^,]*\),.*/mode \1/p'
     settings list global | grep -E "^(game_helper_game_mode|key_game_assistant_game_mode|key_game_assistant_game_advanced_performance)=" | sed "s/=/ /"
@@ -166,6 +193,15 @@ def report(folder, processor, windows=None):
     def limits(values):
         return [min(values), max(values)] if values else None
 
+    for key in sorted({k for r in rows for k in r if k.startswith("core_ctl.")}):
+        result[key] = limits([r[key] for r in rows if key in r])
+    for key in sorted({k for r in rows for k in r if k.startswith("battery.")}):
+        values = [r[key] for r in rows if key in r]
+        if key.endswith("UA"):
+            values = [v for v in values if type(v) is int]
+            result[key] = limits(values)
+        else:
+            result[key] = sorted(set(values))
     result["skin"] = limits([v for r in rows for v in r["skin"]])
     for key, meta in data["sensors"].items():
         name = meta["name"]

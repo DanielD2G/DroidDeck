@@ -32,6 +32,8 @@ class GpuPolicyTests(unittest.TestCase):
 
     def test_sensor_units_focus_and_boundaries(self):
         data = policy.parse("""sensor cooling_device2 kgsl 17
+sensor cooling_device3 pause-cpu6 1
+sensor cooling_device4 pause-cpu7 1
 sensor thermal_zone1 gpuss-0 -
 sensor thermal_zone2 gpuss-1 -
 begin 1
@@ -43,11 +45,23 @@ mode performance
 policy0 2496000
 game_helper_game_mode 2
 cooling_device2 0
+cooling_device3 0
+cooling_device4 1
+core_ctl.cpu6.active_cpus 1
+core_ctl.cpu6.max_cpus 2
+battery.status 2
+battery.powered.USB true
+battery.maxChargingUA 3000000
+battery.currentNowUA -321000
 thermal_zone1 48100
 thermal_zone2 49600
 skin 32.8
 end 6
 begin 8
+core_ctl.cpu6.active_cpus 2
+battery.currentNowUA 0
+battery.status 5
+cooling_device4 0
 end 9
 """)
         self.assertEqual(data["sensors"]["cooling_device2"]["max"], 17)
@@ -66,6 +80,15 @@ end 9
         self.assertEqual(result["mode"], ["performance"])
         self.assertEqual(result["game_helper_game_mode"], [2])
         self.assertEqual(result["kgsl"], [0, 0])
+        self.assertEqual(result["pause-cpu6"], [0, 0])
+        self.assertEqual(result["pause-cpu7"], [0, 1])
+        self.assertEqual(result["core_ctl.cpu6.active_cpus"], [1, 2])
+        self.assertEqual(result["core_ctl.cpu6.max_cpus"], [2, 2])
+        self.assertNotIn("core_ctl.cpu6.need_cpus", result)
+        self.assertEqual(result["battery.currentNowUA"], [-321000, 0])
+        self.assertEqual(result["battery.maxChargingUA"], [3000000, 3000000])
+        self.assertEqual(result["battery.powered.USB"], ["true"])
+        self.assertEqual(result["battery.status"], [2, 5])
         self.assertNotIn("gpu", result)
         self.assertEqual(result["policy6"], [])
 

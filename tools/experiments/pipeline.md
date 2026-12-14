@@ -287,6 +287,15 @@ interval. Only fully enclosed telemetry samples count. GPU residency uses time b
 Perfetto frequency events, clipped to the windows. Keys are kHz. Missing coverage stays unknown.
 CPU policy values are ceilings in kHz, temperatures are °C, cooling states are unitless.
 The raw sensor map in policy.json retains device IDs and maximum cooling states.
+Where readable, `pause-cpuN` reports the individual cooling device state and
+`core_ctl.cpuN.{active_cpus,need_cpus,max_cpus}` gives the observed range of core counts
+for the group starting at CPU N. Missing files leave the corresponding keys absent.
+An affinity mask alone does not establish where a thread ran. Check sched slices and
+time-weighted CPU frequencies over the same interval before attributing a speedup.
+About once per second the sampler records Android battery status, power sources and
+maximum charging current from dumpsys. Only a readable battery current_now supplies
+`battery.currentNowUA`. This range retains the device's sign convention in microamps.
+Never substitute the maximum charging current for instantaneous current.
 
 Alternate the two foreground conditions in ABBA order. Check focus, missing samples, temperature,
 Game Mode and OEM settings for each window. Compare the same workload phases separately from idle
