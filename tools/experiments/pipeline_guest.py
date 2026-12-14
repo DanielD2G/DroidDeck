@@ -15,6 +15,14 @@ def boot():
     return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
 
 
+def jit_memory(proc):
+    return [
+        line.split()[0]
+        for line in (proc / "maps").read_text().splitlines()
+        if line.endswith("[anon:FEXMemJIT]") and "x" in line.split()[1]
+    ]
+
+
 def monitor(pid, duration, hz, decoder, calibrate):
     proc = Path("/proc") / str(pid)
     shm = Path(f"/dev/shm/fex-{pid}-stats")
@@ -40,6 +48,7 @@ def monitor(pid, duration, hz, decoder, calibrate):
     clocks = {}
     if "print_csv" in env.get("MESA_GPU_TRACES", "").split(","):
         clocks["pre"] = calibrate()
+    jit = jit_memory(proc)
     begin = boot()
     fex = {}
     for index in range(duration * 2 + 1):
@@ -66,7 +75,15 @@ def monitor(pid, duration, hz, decoder, calibrate):
         raise ValueError("process restarted")
     if clocks:
         clocks["post"] = calibrate()
-    return dict(pid=pid, env=env, samples=readings, fex=fex, clocks=clocks)
+    return dict(
+        pid=pid,
+        env=env,
+        moduleIds=globals()["mapped_ids"](proc),
+        jitRanges=sorted(set(jit).intersection(jit_memory(proc))),
+        samples=readings,
+        fex=fex,
+        clocks=clocks,
+    )
 
 
 if __name__ == "__main__":

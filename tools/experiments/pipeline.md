@@ -9,6 +9,116 @@ It leaves game settings, process lifetime and profiling options under the caller
 The pacing command uses the device-wide SurfaceFlinger TimeStats counters. Avoid concurrent captures.
 Store output locally. Traces can contain process names, app activity and input timing.
 
+## Run a session from one command
+
+Use the exact serial and installed package. The CLI stores each run in a new private directory
+under `~/.local/share/droiddeck-lab`, outside Gradle's build tree. Override with `--out` and a
+new path. Keep these files private. Screenshots, sample paths, traces and command output can
+contain player data. The report works offline in a browser. No server is needed.
+
+```sh
+export ANDROID_SERIAL=HA2PLGSY
+export DROIDDECK_PACKAGE=com.danielg.droiddeck
+tools/droiddeck-profile batch tools/experiments/pipeline_status.json
+tools/droiddeck-profile capture --adreno --scene-check
+```
+
+`capture` attaches to a focused local game. It leaves the game running. `run` starts Steam
+from IDLE and launches a Steam app by numeric ID. A plain launch only waits for game frames.
+Use a recipe to reach a repeatable save. `batch` and `--recipe` read a JSON list of argument
+lists for droiddeckctl. Use trusted recipes. A failed step stops execution. Commands run
+directly without a shell. Ordinary changes to settings in recipes persist.
+
+This Lenovo example loads Ghost's existing save. It assumes Continue is selected and sends
+one gamepad A after the title warmup. Check the two screenshots for actual gameplay. Do not
+use the example on a different menu. The 19.2 MHz counter value is specific to the test device.
+
+```sh
+tools/droiddeck-profile run 2215430 --deep --close --real-frames --scene-check \
+  --recipe tools/experiments/pipeline_ghost_continue.json --cpu-hz 199 --adreno \
+  --period-ns 1000000 --seconds 7 --cntfrq 19200000 --fps 30
+```
+
+- `--real-frames` temporarily disables the DroidDeck frame generation engine and restores its
+  previous value on exit while the session still belongs to that game. Check in-game scaling,
+  dynamic resolution and interpolation separately. `--fps` specifies a measurement target.
+- `--adreno` starts Android's official producer if available and needed, and stops only the
+  producer it launched. A registered catalog is probed automatically. Missing or unsupported
+  counters are not evidence of zero activity. Period defaults to 5 ms.
+- `--cpu-hz` requests simpleperf user-space PC sampling for the focused PID. This requires
+  a profileable or debuggable package and device support. The range is 1–500 Hz. Omit to skip.
+  The capture checks loss and thread membership against Perfetto and uses BOOTTIME.
+- `--deep` needs `--close` to bound CSV and JSON growth. It requests one-session Turnip CSV
+  and absolute VKD3D host events, snapshots file offsets around the measurement and extracts
+  complete records. This assumes the Steam compatdata C drive in the default guest library.
+  Turnip needs the indicated tracepoints and compute shader hashes. Other drivers and APIs
+  may omit either source. Enabling deep tracing can add substantial overhead and consume
+  hundreds of MB. Use it to locate work. Establish performance in separate light controls.
+  If interrupted, check session state, `engine.json`, `restored.json`, pending overrides and
+  the exact two paths in `paths.json` before recovering. Never clear another user's settings.
+- Automatic queue alignment requires absolute Wine QPC in the monotonic domain and both
+  MONOTONIC and MONOTONIC_RAW snapshots agreeing within 1 µs. Supply an independently measured
+  `--queue-to-boot-ns` for a different timebase. No offset is fitted to improve the result.
+
+The output includes `raw/` with hashes, `profile.json`, interactive `index.html`, and a GPU
+timing workload when available. A single installed Perfetto shell in
+`~/.local/share/perfetto/prebuilts` is also recognized. Regenerate in a new output directory
+or process an older sealed folder with explicit sidecars. `--capture-only` defers analysis.
+
+```sh
+tools/droiddeck-profile report "$RUN" --out "$RUN/recheck"
+tools/droiddeck-profile validate "$CONTROL" "$CANDIDATE"
+tools/droiddeck-profile symbols --nm "$NDK_BIN/llvm-nm" "$UNSTRIPPED_ELF"
+```
+
+`validate` checks stationary captures made with `--scene-check`. Install Pillow on the host
+for image comparison. The default limit is 0.065 mean absolute normalized RGB distance
+between every pair of central crops reduced to 24×14. Battery span must be within 1 °C.
+Override with `--max-distance` and `--max-temperature`. Different CPU caps, thermal action,
+mixed refresh, missing evidence or deep profiling disqualify a normal speed comparison.
+Exit status 2 marks rejected runs. Equal fingerprints cannot prove identical simulation.
+Use the separate ABBA tool below for instrumentation cost.
+
+`symbols` indexes sized functions from unstripped AArch64 ELF files or available dynamic
+exports by GNU build ID. New captures read IDs after measurement from mapped libraries with
+matching paths and inodes. Re-run `report` after adding a matching symbol file. Unresolved PCs
+retain their offsets. Stable FEXMemJIT ranges identify translated work, not x86 functions.
+Wine thread names, native library samples and VKD3D host events provide partial visibility
+into Wine. They cannot cover every Wine API call.
+
+## Trace identity, dependencies and replay
+
+- SurfaceFlinger tokens connect each unique layer latch to its commit, composite and display.
+  `frameLinks` joins host Present, blit and wait records by ID. A Turnip match requires a
+  unique output within 2 ms of the host observation and at least three consistent sequence
+  offsets. Even a unique GPU completion between two latches is only a candidate. A shared
+  engine-to-panel token is unavailable. Generated and dropped outputs can break this mapping.
+- `wakePaths` follows actual waker IDs backwards from SubmitThread. Missing state,
+  preemption or cycles end the path. `outputPaths` models the final blit using preceding GPU work
+  and entry to Present as lower bounds. Neither model measures an entire input-to-panel path.
+- `regionCounters` retains consecutive samples whose whole interval lies inside one
+  command region after clock uncertainty and whose spacing is at most two requested periods.
+  Device-wide integration, concurrent processes and short dispatches limit attribution.
+  Graphics signatures group passes with the same attachment characteristics. They do not
+  uniquely identify fragment shaders.
+- `pipeline_replay.py` replays serial measured command durations without the game.
+  Supply a full region key in `--region` from `regionNs` and a hypothetical `--reduce-pct`.
+  One model keeps measured gaps and another holds each command to its earliest recorded
+  start. One output blit per frame is required. Neither predicts CPU feedback or display FPS.
+
+```sh
+python3 tools/experiments/pipeline_replay.py "$RUN/workload.json.gz"
+tools/droiddeck-profile vulkan "$TRACE.gfxr" --player "$ARM64_GFXRECON_REPLAY" \
+  --driver /root/.cache/dd-performance-1080/icd.json --repeat 2
+```
+
+`vulkan` executes an actual trusted GFXReconstruct file on the tablet from IDLE with an
+ARM64 Linux player, the guest ICD path and headless WSI. It verifies transfers and requires
+Turnip to record completed command buffers. Execution time includes initialization and
+instrumentation. Verify pixels or readback separately. Traces using unsupported extensions
+or presentation paths can fail. A timing workload contains no resource data and cannot
+be converted into a .gfxr file. Capture such files separately with a compatible layer.
+
 ## Normal collection
 
 Use a new destination for each run. Confirm the same camera, game state, scene, temperature,
@@ -134,7 +244,7 @@ python3 "$D/pipeline_capture.py" --serial "$ANDROID_SERIAL" --fps 30 --producer 
 python3 "$D/pipeline_profile.py" "$R/counters" > "$R/counters.json"
 ```
 
-The profiler validates the requested IDs and 5 ms sampling period against the advertised
+The profiler validates the requested IDs and requested sampling period against the advertised
 catalog and saves their descriptions. Review `missingGpuCounters` and actual sample spacing.
 `deviceGpuCounters` retains raw values, units, timestamps and arithmetic sample statistics.
 `frames[].deviceGpu` groups samples by timestamp. Counters can integrate over an earlier

@@ -9,22 +9,25 @@ from pathlib import Path
 import subprocess
 
 import pipeline_counters
+import pipeline_detail
 
 HERE = Path(__file__).resolve().parent
 
 
-def config(seconds, producer=None, counters=()):
+def config(seconds, producer=None, counters=(), period=5_000_000):
     extra = ""
     if producer or counters:
         if (
             not producer
+            or type(period) is not int
+            or period <= 0
             or not re.fullmatch(r"gpu\.counters(?:\.[\w.-]+)?", producer)
             or not counters
             or any(type(n) is not int or not 0 <= n < 2**32 for n in counters)
         ):
             raise ValueError("need a GPU counter producer and its unsigned counter IDs")
         ids = " ".join(f"counter_ids: {i}" for i in sorted(set(counters)))
-        extra = f'data_sources {{ config {{ name: "{producer}" gpu_counter_config {{ counter_period_ns: 5000000 {ids} }} }} }}'
+        extra = f'data_sources {{ config {{ name: "{producer}" gpu_counter_config {{ counter_period_ns: {period} {ids} }} }} }}'
 
     return f"""
 buffers {{ size_kb: 65536 fill_policy: DISCARD }}
@@ -84,7 +87,7 @@ def focused(state, displays):
 
 
 def guest_script():
-    sources = [HERE / "fex_stats.py", HERE / "vkd3d-turnip/kgsl_clock.py"]
+    sources = [HERE / "pipeline_symbols.py", HERE / "fex_stats.py", HERE / "vkd3d-turnip/kgsl_clock.py"]
     return "\n".join(
         [
             "__name__ = 'support'",
@@ -148,15 +151,21 @@ def capture(args):
 
     if args.producer:
         sources = pipeline_counters.discover(args.serial)
-        selected = pipeline_counters.select(sources, args.producer, args.counter, 5_000_000)
+        selected = pipeline_counters.select(sources, args.producer, args.counter, args.period_ns)
         save("counters.json", selected)
 
     before = identity()
     save("before.json", before)
     save("thermal-before.json", ctl("thermal"))
 
+    def screenshot(when):
+        if getattr(args, "scene_check", False):
+            ctl("screenshot", str((folder / ("scene-" + when + ".png")).resolve()))
+
+    screenshot("before")
+
     def trace():
-        settings = config(args.seconds + 3, args.producer, args.counter)
+        settings = config(args.seconds + 3, args.producer, args.counter, args.period_ns)
         (folder / "config.pbtxt").write_text(settings)
         with (folder / "android.pftrace").open("xb") as output, (folder / "perfetto.log").open("xb") as log:
             subprocess.run(
@@ -187,8 +196,20 @@ def capture(args):
     def device():
         save("device.json", device_samples(args.serial, args.seconds + 1))
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         jobs = [] if args.control else [pool.submit(trace), pool.submit(guest), pool.submit(device)]
+        if args.cpu_hz:
+            jobs.append(
+                pool.submit(
+                    pipeline_detail.record_cpu,
+                    args.serial,
+                    folder,
+                    before["pid"],
+                    args.cpu_hz,
+                    args.seconds + 2,
+                )
+            )
+            save("sampling.json", dict(hz=args.cpu_hz, pid=before["pid"], clock="boottime"))
         save(
             "pacing.json",
             ctl("pacing", "--seconds", str(args.seconds), "--target-fps", str(args.fps), "--present-series"),
@@ -196,6 +217,7 @@ def capture(args):
         for job in jobs:
             job.result()
     save("thermal-after.json", ctl("thermal"))
+    screenshot("after")
     after = identity()
     save("after.json", after)
     if before != after:
@@ -219,10 +241,18 @@ if __name__ == "__main__":
     parser.add_argument(
         "--counter", type=int, action="append", default=[], help="advertised counter ID, repeatable"
     )
+    parser.add_argument("--period-ns", type=int, default=5_000_000, help="GPU counter period in ns")
+    parser.add_argument(
+        "--cpu-hz", type=int, default=0, help="simpleperf user PC sampling frequency, 1 to 500 Hz"
+    )
     args = parser.parse_args()
+    if not 0 <= args.cpu_hz <= 500 or args.cpu_hz and args.control:
+        parser.error("CPU sampling requires a profile and 1 to 500 Hz")
+    if args.period_ns != 5_000_000 and not args.producer:
+        parser.error("--period-ns needs GPU counters")
     if args.control and (args.producer or args.counter):
         parser.error("control takes no hardware counters")
-    config(args.seconds + 3, args.producer, args.counter)
+    config(args.seconds + 3, args.producer, args.counter, args.period_ns)
     if args.cntfrq < 0 or args.fps <= 0:
         parser.error("invalid frequency")
     capture(args)

@@ -17,6 +17,11 @@ import subprocess
 import tempfile
 
 import pacing_compare
+import pipeline_detail
+import pipeline_replay
+import pipeline_links
+import pipeline_symbols
+import pipeline_validate
 import turnip_pacing
 import vkd3d_queue
 
@@ -244,6 +249,7 @@ def scheduler(window, query_db, game):
         frequency[row["cpu"]].append((int(row["ts"]), int(row["khz"])))
     by_core = defaultdict(Counter)
     signals, submits, main = [], [], []
+    chains = []
     waking = defaultdict(list)
     cpu = Counter()
     gaps = Counter()
@@ -254,6 +260,16 @@ def scheduler(window, query_db, game):
         utid, start, dur = int(r["utid"]), int(r["ts"]), int(r["dur"])
         label, _ = threads[utid]
         state = r["state"]
+        if label.startswith("game.") and window.edges[0] <= start and start + dur <= window.edges[-1]:
+            chains.append(
+                (
+                    utid,
+                    start,
+                    start + dur,
+                    state,
+                    int(r["waker_utid"]) if r.get("waker_utid", "").isdigit() else None,
+                )
+            )
         if label == "game.main":
             main.append((start, start + dur, state))
         if state == "Running":
@@ -277,7 +293,11 @@ def scheduler(window, query_db, game):
                 i += 1
         elif state in ("R", "R+"):
             window.add(start, start + dur, "runnable." + label)
-            if r["waker_utid"].isdigit() and window.edges[0] <= start and start + dur <= window.edges[-1]:
+            if (
+                r.get("waker_utid", "").isdigit()
+                and window.edges[0] <= start
+                and start + dur <= window.edges[-1]
+            ):
                 source = threads.get(int(r["waker_utid"]))
                 if source:
                     waking[source[0] + " -> " + label].append(dur)
@@ -297,6 +317,7 @@ def scheduler(window, query_db, game):
             raise ValueError("overlapping main thread states")
         row["ns"]["unknown.game.main"] = row["intervalNs"] - covered
     return dict(
+        wakePaths=pipeline_links.scheduler_graph(chains, {k: v[0] for k, v in threads.items()}),
         proxyToSubmit=handoff(window, signals, submits, main),
         cpuResidence={
             key: dict(
@@ -375,8 +396,11 @@ def gpu(window, lines, offset, uncertainty):
     calls = Counter()
     per_interval = defaultdict(Counter)
 
+    regions = []
+
     def region(start, stop, kind, identity):
         name = kind + ":" + str(identity)
+        regions.append((start + offset, stop + offset, name))
         duration = 0
         for row, ns in window.intersect(start + offset, stop + offset):
             row["ns"]["gpu." + kind] += ns
@@ -400,6 +424,14 @@ def gpu(window, lines, offset, uncertainty):
         if window.add(last, start, "gpu.betweenBuffers"):
             window.gaps.append((max(last, window.edges[0]), min(start, window.edges[-1])))
         last = stop
+    window.regions = sorted(regions)
+    window.workload = pipeline_replay.workload(frames, regions, offset, window.edges[0], window.edges[-1])
+    window.outputs = sorted(
+        (cmd.blit_end + offset, k)
+        for k, cmds in frames.items()
+        for cmd in cmds
+        if cmd.blits == 1 and sum(c.blits for c in cmds) == 1
+    )
     top = costs.most_common(40)
     ranks = {key: rank for rank, (key, _) in enumerate(top, 1)}
     for row in window.frames:
@@ -419,12 +451,14 @@ def gpu(window, lines, offset, uncertainty):
 
 def queue(window, lines, offset):
     spans = defaultdict(list)
+    window.presents = defaultdict(lambda: defaultdict(list))
     for event in vkd3d_queue.events(lines):
         if event["ph"] != "X":
             continue
+        start = round(event["ts"] * 1000) + offset
+        pipeline_links.record(window.presents, event, start, start + round(event["dur"] * 1000))
         name = vkd3d_queue.category(event)
         if name:
-            start = round(event["ts"] * 1000) + offset
             spans[name].append((start, start + round(event["dur"] * 1000)))
     if (
         not spans
@@ -489,7 +523,10 @@ def verify(folder):
 
 
 def analyze(args):
-    report = dict(schema=1, attribution="time overlap only, not frame identity or causal latency")
+    report = dict(
+        schema=2,
+        attribution="Time overlap except for explicit producer IDs. Cross-producer candidates are not causal latency.",
+    )
     if args.folder:
         identity, pacing, files = verify(args.folder)
         report["identity"] = identity
@@ -504,7 +541,13 @@ def analyze(args):
                 screen[bound + "MonotonicNs"] = screen.pop(bound + "BootNs")
             for row in control.frames:
                 row["endMonotonicNs"] = row.pop("endBootNs")
-            return dict(report, mode="screenOnly", screen=screen, frames=control.frames)
+            return dict(
+                report,
+                mode="screenOnly",
+                screen=screen,
+                frames=control.frames,
+                validation=pipeline_validate.validate(report),
+            )
         trace, pid = args.folder / "android.pftrace", identity["pid"]
         guest = read(args.folder / "guest.json")
         if guest["pid"] != pid or int(guest["env"].get("SteamAppId", identity["app"])) != identity["app"]:
@@ -546,6 +589,26 @@ def analyze(args):
         shift, error = gpu_clock(pre, post)
         lo, hi = max(lo, pre[-1]["endNs"]), min(hi, post[0]["startNs"])
     window = Windows(pacing, offset, lo, hi, diagnostic=args.diagnostic)
+    session = identity["sessionId"] if args.folder else trace.stem
+    report["displayLink"] = pipeline_detail.display(
+        window, db(pipeline_detail.DISPLAY_SQL), pacing["sampledPresents"]["layer"], session, spread
+    )
+    if args.folder and "sampling.json" in files:
+        options = read(args.folder / "sampling.json")
+        if options["pid"] != pid or options["clock"] != "boottime" or "cpu.samples" not in files:
+            raise ValueError("CPU sample identity mismatch")
+        tids = {
+            int(row["tid"]) for row in db(f"select tid from thread join process using(upid) where pid={pid}")
+        }
+        with (args.folder / "cpu.samples").open(errors="replace") as lines:
+            symbols = pipeline_symbols.Resolver(
+                Path.home() / ".local/share/droiddeck-lab/symbols", guest.get("moduleIds", {})
+            )
+            report["moduleIds"] = guest.get("moduleIds", {})
+            report["cpuSampling"] = options
+            report["cpuFunctions"] = pipeline_detail.cpu(
+                window, lines, tids, guest.get("jitRanges", []), symbols
+            )
     report["excludedIntervals"] = pacing["sampledPresents"]["intervals"] - len(window.frames)
     if args.turnip:
         with gzip.open(args.turnip, "rt") as lines:
@@ -560,6 +623,10 @@ def analyze(args):
         report["missingGpuCounters"] = [
             r["name"] for r in requested["counters"].values() if r["name"] not in observed
         ]
+        if args.turnip:
+            report["regionCounters"] = pipeline_replay.counters(
+                window.regions, report["deviceGpuCounters"], error, requested["periodNs"]
+            )
     if guest:
         report["memory"] = memory(window, guest)
         if "device.json" in files:
@@ -572,8 +639,35 @@ def analyze(args):
         with gzip.open(args.queue, "rt") as lines:
             queue(window, lines, args.queue_to_boot_ns)
         report["queueToBootNs"] = args.queue_to_boot_ns
+    if args.turnip or args.queue:
+        report["frameLinks"] = pipeline_links.paths(window, session, pid, error if args.turnip else 0)
+    if args.turnip:
+        window.workload.update(session=session, pid=pid, calibrationNs=error)
+        if args.queue:
+            report["outputPaths"] = pipeline_links.critical_paths(
+                window.workload, report["frameLinks"]["presents"]
+            )
+        if args.workload:
+            try:
+                report["gpuReplay"] = pipeline_replay.replay(window.workload, window.target)
+            except ValueError as exc:
+                report["gpuReplay"] = {"unavailable": str(exc)}
+            with gzip.open(args.workload, "xt", compresslevel=2) as out:
+                json.dump(window.workload, out, separators=(",", ":"))
     report["screen"] = window.report()
     report["frames"] = window.frames
+    report["validation"] = pipeline_validate.validate(report)
+    if args.folder and "scene-before.png" in files and "scene-after.png" in files:
+        try:
+            images = [
+                pipeline_validate.scene(args.folder / f"scene-{name}.png") for name in ("before", "after")
+            ]
+            distance = pipeline_validate.difference(*images)
+            report["validation"]["sceneDistance"] = distance
+            if distance > 0.065:
+                report["validation"]["warnings"].append("Cambió la escena durante la captura")
+        except ImportError:
+            report["validation"]["warnings"].append("Sin Pillow para verificar la escena")
     return report
 
 
@@ -588,9 +682,13 @@ def overhead(folders):
             raise ValueError("changes in game, PID, session or output")
         common = identity
         if "android.pftrace" in files:
-            if profile_config and profile_config != files["config.pbtxt"]:
+            if profile_config and profile_config != (
+                files["config.pbtxt"],
+                files.get("sampling.json"),
+                files.get("counters.json"),
+            ):
                 raise ValueError("different profiler configurations")
-            profile_config = files["config.pbtxt"]
+            profile_config = (files["config.pbtxt"], files.get("sampling.json"), files.get("counters.json"))
             order += "B"
         else:
             order += "A"
@@ -620,6 +718,7 @@ def main():
     parser.add_argument(
         "--diagnostic", action="store_true", help="allow archived mixed refresh for diagnostics only"
     )
+    parser.add_argument("--workload", type=Path, help="export GPU timing model to new JSON.gz")
     parser.add_argument("--turnip", type=Path, help="single-context CSV.gz")
     parser.add_argument("--pre", type=Path)
     parser.add_argument("--post", type=Path)
@@ -629,6 +728,8 @@ def main():
         "--overhead", nargs=4, type=Path, help="chronological control/profile folders, ABBA or BAAB"
     )
     args = parser.parse_args()
+    if args.workload and not args.turnip:
+        parser.error("--workload requires --turnip")
     if args.overhead:
         if any(
             [
