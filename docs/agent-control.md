@@ -343,6 +343,12 @@ than the histogram. A nonzero `historyGaps` means some history was lost. Interva
 those gaps are excluded. Repeat captures with gaps before drawing conclusions about stalls.
 Extra polling incurs some overhead. This option requires timestamp support and excludes `--layer`.
 
+Each entry in `readyToPresentNs` belongs to the presentation that ends the corresponding interval.
+It subtracts the game layer's frame-ready timestamp from its actual presentation timestamp.
+Missing, conflicting or invalid ready timestamps give `null`. This measures one stage of display
+latency. See the [local pipeline profiler](../tools/experiments/pipeline.md) to align the series with
+CPU scheduling, FEX counters, memory pressure, Android composition and optional GPU and queue traces.
+
 For a reversible change in one session, capture four runs of the same route and duration.
 Use the same warmup after each change and verify the effective mode in the runtime log.
 Save the JSON from `tools/droiddeckctl pacing --seconds 18 --target-fps 30 --present-series`

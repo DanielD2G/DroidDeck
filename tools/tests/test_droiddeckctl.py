@@ -532,9 +532,20 @@ class DroiddeckctlTest(FakeAdbTest):
         self.assertEqual([50000000, 10000000, 33333333, 16666667], result["intervalsNs"])
         self.assertEqual([2], result["gapOffsets"])
         self.assertEqual(450000000, result["lastPresentNs"])
+        self.assertEqual([None] * 4, result["readyToPresentNs"])
         self.assertEqual(1, result["historyGaps"])
         self.assertEqual(16.667, result["p50Ms"])
         self.assertEqual(25.0, result["onTargetPercent"])
+
+    def test_series_excludes_unavailable_or_ambiguous_ready_stamps(self):
+        replies = [b"droiddeck_wayland_game#27\n", b"100\n0 100 90\n",
+                   b"100\n0 100 90\n0 200 180\n0 300 0\n0 400 401\n0 500 450\n0 500 470\n0 600 570\n"]
+        completed = [ctl.subprocess.CompletedProcess([], 0, stdout=data) for data in replies]
+        with unittest.mock.patch.object(ctl, "run_adb", side_effect=completed), \
+             unittest.mock.patch.object(ctl.time, "sleep"), \
+             unittest.mock.patch.object(ctl.time, "monotonic", side_effect=[0, 1, 2]):
+            result = ctl.game_presents("adb", "fake-1", 2, present_series=True)
+        self.assertEqual([None, None, None, 30], result["readyToPresentNs"])
 
     def test_series_anchor_excludes_startup_samples(self):
         result = self.sample_presents([10, 30], [30], [30, 75, 91, 117], [117], series=True)

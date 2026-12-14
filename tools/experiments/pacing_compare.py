@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 
-def read_run(data):
+def read_run(data, *, allow_refresh_change=False):
     if not isinstance(data, dict):
         raise ValueError("expected a JSON object")
     pacing = data.get("pacing", data)
@@ -22,7 +22,8 @@ def read_run(data):
     if sample.get("historyGaps") != 0 or sample.get("gapOffsets") != []:
         raise ValueError("missing presentation history")
     periods = sample.get("refreshPeriodsNs", [])
-    if not isinstance(periods, list) or len(periods) != 1 or type(periods[0]) is not int or periods[0] <= 0:
+    if (not isinstance(periods, list) or not periods or (len(periods) != 1 and not allow_refresh_change)
+            or any(type(p) is not int or p <= 0 for p in periods)):
         raise ValueError("need one refresh period per capture")
     target = sample.get("targetFps")
     if type(target) is not int or target <= 0 or pacing.get("targetFps", target) != target:
@@ -30,7 +31,7 @@ def read_run(data):
     end = sample.get("lastPresentNs")
     if type(end) is not int or end < sum(values) or not isinstance(sample.get("layer"), str) or not sample["layer"]:
         raise ValueError("missing layer or invalid presentation timestamp")
-    identity = dict(layer=sample["layer"], periodNs=periods[0], targetFps=target,
+    identity = dict(layer=sample["layer"], periodNs=periods[0] if len(periods) == 1 else None, targetFps=target,
                     device=pacing.get("deviceSerial", data.get("deviceSerial")), app=data.get("app"),
                     output=data.get("output"), session=data.get("sessionId"))
     return identity, end, values

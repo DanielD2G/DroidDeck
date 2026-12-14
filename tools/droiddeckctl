@@ -543,6 +543,8 @@ def game_presents(adb: str, serial: str, seconds: float, target_fps: int | None 
         raise ControlError("--sample-presents needs one active Wayland game layer", "PACING_FAILED")
 
     periods = set()
+    ready = {}
+    endpoints = []
 
     def timestamps() -> list[int]:
         values = set()
@@ -556,12 +558,16 @@ def game_presents(adb: str, serial: str, seconds: float, target_fps: int | None 
                 ns = int(fields[1])
                 if 0 < ns < 2**63 - 1:
                     values.add(ns)
+                    if present_series and fields[2].isdigit():
+                        stamp = int(fields[2])
+                        if 0 < stamp <= ns:
+                            ready[ns] = stamp if ready.get(ns, stamp) == stamp else None
         if not values:
             raise ControlError(f"No presentation timestamps for {names[0]}", "PACING_FAILED")
         return sorted(values)
 
     # Anchor the ring before counting. Never bridge two snapshots that lost their overlap.
-    previous = timestamps()[-1]
+    anchor = previous = timestamps()[-1]
     started = False
     gap_offsets = []
     intervals = []
@@ -577,6 +583,8 @@ def game_presents(adb: str, serial: str, seconds: float, target_fps: int | None 
             gap_offsets.append(len(intervals))
             if current[0] <= previous:
                 raise ControlError("Presentation history changed during capture", "PACING_FAILED")
+        if present_series:
+            endpoints.extend(current[1:])
         intervals.extend(b - a for a, b in zip(current, current[1:]))
         if current:
             started = True
@@ -596,7 +604,8 @@ def game_presents(adb: str, serial: str, seconds: float, target_fps: int | None 
               "over50Ms": sum(ns > 50_000_000 for ns in intervals),
               "over100Ms": sum(ns > 100_000_000 for ns in intervals)}
     if present_series:
-        result.update(intervalsNs=series, gapOffsets=gap_offsets, lastPresentNs=previous)
+        lead = [ns - ready[ns] if (ready.get(ns) or 0) > anchor else None for ns in endpoints]
+        result.update(intervalsNs=series, gapOffsets=gap_offsets, lastPresentNs=previous, readyToPresentNs=lead)
     if target_fps is not None:
         early = sum((ns + 1_000_000) * target_fps < 1_000_000_000 for ns in intervals)
         late = sum((ns - 1_000_000) * target_fps > 1_000_000_000 for ns in intervals)

@@ -40,7 +40,7 @@ def attributes(payload):
     return dict(part.split("=", 1) for part in payload.split(", ") if "=" in part)
 
 
-def buffers(lines, *, sysmem=False, grids=False, indirect=False, count_units=False):
+def buffers(lines, *, sysmem=False, grids=False, indirect=False, count_units=False, on_region=None):
     frames = defaultdict(list)
     context = None
     current = None
@@ -128,6 +128,8 @@ def buffers(lines, *, sysmem=False, grids=False, indirect=False, count_units=Fal
                                  drawIB=draw_end - draw_start, finish=timestamp - draw_end)
             if active[0] == "blit_image":
                 current.blit_end = timestamp
+            if on_region is not None:
+                on_region(start, timestamp, *active)
             current.dispatches[active] += 1
             current.durations[active] += timestamp - start
             if grids and active[0] == "compute":
