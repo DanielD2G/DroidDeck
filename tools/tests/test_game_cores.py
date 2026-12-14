@@ -104,6 +104,14 @@ class GameCoresTest(unittest.TestCase):
         self.step({(100, 100): (0.7, 6), (100, 101): (0.6, 2), (100, 102): (0.6, 3), (100, 103): (0.5, 4)})
         self.assertEqual(FAST, self.cores.state[103])
 
+    def test_busy_threads_can_replace_incumbents_without_churning_on_noise(self):
+        pick = MODULE['pick_top']
+        top = pick(set(), {100: .95, 101: .93, 102: .50, 103: .30}, 2)
+        self.assertEqual(top, {100, 101})
+        self.assertEqual(pick(top, {100: .76, 101: .72, 102: .80, 103: .81}, 2), top)
+        self.assertEqual(pick(top, {100: .12, 101: .13, 102: .98, 103: .97}, 2), {102, 103})
+        self.assertEqual(pick(top, {100: .11, 101: .09, 102: .29}, 2), {100})
+
     def test_a_heavy_game_keeps_every_core_and_only_its_busiest_threads_go_fast(self):
         self.process(100, (101, 102, 103, 104))
         self.focus_on(100)

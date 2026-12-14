@@ -3507,8 +3507,13 @@ static int on_fallback_timer(void *data) {
 }
 
 static int commit_renders_on(void) {
-    return g_render_on_commit && g_release_unpaced && !atomic_load(&g_stream_on) && !vkp_framegen_active() &&
-           !g_bfi_running;
+    if (!g_render_on_commit || atomic_load(&g_stream_on) || g_bfi_running) return 0;
+    if (g_release_unpaced) return !vkp_framegen_active();
+    const int limit = g_fps_limit;
+    const int64_t due = scene_deadline(limit);
+    if (limit <= 0 || !due || (vkp_framegen_active() && !vkp_snapdragon_active())) return 0;
+    const int64_t now = now_ns();
+    return now >= due && now >= g_tick_vsync_ns && now - g_tick_vsync_ns < g_refresh_ns - 1000000LL;
 }
 
 static int tick_takes_scene(void) {
@@ -3633,7 +3638,7 @@ static void on_vsync(int64_t frame_time_ns) {
     }
     if (g_tick_held && g_dirty) g_hold_missed_ns = now;
     g_tick_held = 0;
-    if (!tick_change && commit_renders_on() && g_dirty_since_ns && now - g_dirty_since_ns < g_refresh_ns &&
+    if (!tick_change && g_release_unpaced && commit_renders_on() && g_dirty_since_ns && now - g_dirty_since_ns < g_refresh_ns &&
         now - g_hold_missed_ns >= HOLD_RETRY_NS) {
         g_tick_held = 1;
         return;

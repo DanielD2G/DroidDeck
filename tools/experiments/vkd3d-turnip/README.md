@@ -347,6 +347,22 @@ render passes and COMPUTE recently used the same physical queue.
 `VKD3D_CONFIG=no_staggered_submit` disables the mechanism along with
 upstream scheduling heuristics. Use the control WCP for clean comparisons.
 
+The adaptive variant also checks the last successful COMPUTE submission on
+the physical queue. If it immediately follows the latest DIRECT signal, the
+next DIRECT batch waits on that published DIRECT signal outside the queue
+lock. A second COMPUTE submission restores the usual overlap. To isolate this
+change, build the same ARM64X targets at `5118d04` and at the candidate revision
+in the VKD3D fork, then package the stripped DLLs in `control/` and `candidate/`
+with `python3 "$exp/interleave.py" "$OUT" "$VKD3D" "$I386" adaptive`.
+
+For the LRZ comparison, build the Mesa fork at `60a058d` and at the candidate
+revision with identical options. Place stripped Linux ICDs named
+`libvulkan_freedreno.so` in `control/` and `lrz/`. Run
+`python3 "$exp/package.py" "$DD_TURNIP_SOURCE" --lrz "$OUT" "$OUT/dist"`.
+Match `lrzImage` and `lrzView` within a capture before interpreting the depth
+clear and subsequent passes. `lrzDirSet` reports that a draw set the direction
+in the pass. The final direction alone cannot quantify fragment rejection.
+
 Record the same local save, 1920×1080 backbuffer, fixed graphics settings,
 120 Hz panel and two 18 s windows. Move the right stick to +0.58 for 1800 ms
 then -0.58 for 1800 ms once per window. Record screen presents, GPU busy and

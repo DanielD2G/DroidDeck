@@ -84,6 +84,7 @@ struct Image {
     VkDeviceMemory memory{};
     VkImageView view{};
     AHardwareBuffer *buffer{};
+    bool storage{};
 
     void release(VkDevice device) {
         if (view) vkDestroyImageView(device, view, nullptr);
@@ -148,7 +149,31 @@ struct Engine : Adapter {
         vkDestroyDevice(dev, nullptr);
     }
 
-    bool image(Image &dst, uint32_t w, uint32_t h, VkFormat format, AHardwareBuffer *buffer = nullptr) {
+    static constexpr VkImageUsageFlags sharedUsage = VK_IMAGE_USAGE_SAMPLED_BIT |
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    uint64_t storageUsage{UINT64_MAX};
+    bool routeLogged{};
+
+    uint64_t requiredStorageUsage() {
+        auto query = (PFN_vkGetPhysicalDeviceImageFormatProperties2)vkGetInstanceProcAddr(
+            instance, "vkGetPhysicalDeviceImageFormatProperties2");
+        if (!query) return UINT64_MAX;
+        VkPhysicalDeviceExternalImageFormatInfo ext{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+            nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID};
+        VkPhysicalDeviceImageFormatInfo2 info{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, &ext,
+            rgba, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, sharedUsage | VK_IMAGE_USAGE_STORAGE_BIT};
+        VkAndroidHardwareBufferUsageANDROID usage{VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_USAGE_ANDROID};
+        VkExternalImageFormatProperties external{VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES, &usage};
+        VkImageFormatProperties2 result{VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, &external};
+        if (query(gpu, &info, &result) != VK_SUCCESS ||
+            !(external.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ||
+            result.imageFormatProperties.maxExtent.width < width || result.imageFormatProperties.maxExtent.height < height)
+            return UINT64_MAX;
+        return usage.androidHardwareBufferUsage;
+    }
+
+    bool image(Image &dst, uint32_t w, uint32_t h, VkFormat format, AHardwareBuffer *buffer = nullptr,
+               bool storage = false) {
         VkExternalMemoryImageCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, nullptr,
             VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID};
         VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, buffer ? &external : nullptr};
@@ -157,9 +182,9 @@ struct Engine : Adapter {
         ci.extent = {w, h, 1};
         ci.mipLevels = ci.arrayLayers = 1;
         ci.samples = VK_SAMPLE_COUNT_1_BIT;
-        ci.usage = buffer || &dst == &snapshot[0] || &dst == &snapshot[1] ?
-            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT :
+        ci.usage = buffer || &dst == &snapshot[0] || &dst == &snapshot[1] ? sharedUsage :
             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        if (storage) ci.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
         CHECK(vkCreateImage(dev, &ci, nullptr, &dst.handle));
         VkImportAndroidHardwareBufferInfoANDROID import{VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID, nullptr, buffer};
         VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, &import, dst.handle};
@@ -170,6 +195,7 @@ struct Engine : Adapter {
             VkAndroidHardwareBufferPropertiesANDROID props{VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID, &fmt};
             CHECK(ahbProps(dev, buffer, &props));
             if (fmt.format != rgba) return false;
+            if (storage && !(fmt.formatFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) return false;
             alloc.pNext = &dedicated;
             alloc.allocationSize = props.allocationSize;
             mask = props.memoryTypeBits;
@@ -196,6 +222,7 @@ struct Engine : Adapter {
         CHECK(vkCreateImageView(dev, &vi, nullptr, &dst.view));
         if (buffer) AHardwareBuffer_acquire(buffer);
         dst.buffer = buffer;
+        dst.storage = storage;
         return true;
     }
 
@@ -204,6 +231,14 @@ struct Engine : Adapter {
         Image *i;
         do { i = &cache[cursor++ % 8]; } while (i == keep);
         i->release(dev);
+        if (keep && storageUsage != UINT64_MAX) {
+            AHardwareBuffer_Desc desc{};
+            AHardwareBuffer_describe(buffer, &desc);
+            if ((desc.usage & storageUsage) == storageUsage) {
+                if (image(*i, width, height, rgba, buffer, true)) return i;
+                i->release(dev);
+            }
+        }
         return image(*i, width, height, rgba, buffer) ? i : nullptr;
     }
 
@@ -266,7 +301,8 @@ struct Engine : Adapter {
         for (auto &g : gray) if (!image(g, lw, lh, VK_FORMAT_R8_UNORM)) return false;
         for (auto &v : flow) if (!image(v, lw / 8, lh / 8, vectors)) return false;
         for (auto &c : snapshot) if (!image(c, w, h, rgba)) return false;
-        if (!image(motion, lw / 2, lh / 2, vectors) || !image(output, w, h, rgba) ||
+        storageUsage = requiredStorageUsage();
+        if (!image(motion, lw / 2, lh / 2, vectors) ||
             !image(cutMask, 1, 1, VK_FORMAT_R8_UNORM)) return false;
         VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, family};
         CHECK(vkCreateCommandPool(dev, &pc, nullptr, &pool));
@@ -328,7 +364,13 @@ struct Engine : Adapter {
         Image *src = acquire(real);
         Image *dst = history && next ? acquire(next, src) : nullptr;
         if (!src || (history && next && !dst)) return false;
+        Image *target = dst && dst->storage ? dst : &output;
         if (dst) {
+            if (!target->handle && !image(output, width, height, rgba)) return false;
+            if (!routeLogged) {
+                droiddeck_log("framegen", "Adreno midpoint output: %s", dst->storage ? "AHB storage" : "copy");
+                routeLogged = true;
+            }
             // This driver reports displacement from REFERENCE to INPUT.
             for (unsigned i = 0; i < 2; ++i) {
                 CHECK(bind(dev, sessions[i], VK_OPTICAL_FLOW_SESSION_BINDING_POINT_INPUT_NV, gray[1-i].view, general));
@@ -336,16 +378,18 @@ struct Engine : Adapter {
                 CHECK(bind(dev, sessions[i], VK_OPTICAL_FLOW_SESSION_BINDING_POINT_FLOW_VECTOR_NV, flow[i].view, general));
             }
         }
-        Image *images[] = {&snapshot[1], &gray[1], &gray[0], &flow[0], &output, &gray[1],
+        Image *images[] = {&snapshot[1], &gray[1], &gray[0], &flow[0], target, &gray[1],
                            &snapshot[0], &flow[1], &cutMask, &cutMask, &motion, &motion};
         static_assert(sizeof(images) / sizeof(*images) == bindingCount);
         VkDescriptorImageInfo info[bindingCount]{};
         VkWriteDescriptorSet writes[bindingCount]{};
+        uint32_t count = 0;
         for (uint32_t j = 0; j < bindingCount; j++) {
+            if (j == 4 && !dst) continue;
             info[j] = {sampler, images[j]->view, general};
-            writes[j] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, j, 0, 1, descriptor(j), &info[j]};
+            writes[count++] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, j, 0, 1, descriptor(j), &info[j]};
         }
-        vkUpdateDescriptorSets(dev, bindingCount, writes, 0, nullptr);
+        vkUpdateDescriptorSets(dev, count, writes, 0, nullptr);
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         // Release the producer image to the panel as soon as the private copy is complete.
         std::swap(cmd, snapshotCmd);
@@ -380,15 +424,18 @@ struct Engine : Adapter {
             barrier(motion, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_SHADER_WRITE_BIT);
             dispatch(resolve, lw / 2, lh / 2);
             barrier(motion, general, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-            barrier(output, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_SHADER_WRITE_BIT);
+            if (dst->storage)
+                barrier(*dst, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_SHADER_WRITE_BIT, VK_QUEUE_FAMILY_FOREIGN_EXT, family);
+            else
+                barrier(output, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_SHADER_WRITE_BIT);
             dispatch(interpolate, width, height);
-            barrier(output, general, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-            barrier(*dst, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_QUEUE_FAMILY_FOREIGN_EXT, family);
-            VkImageCopy copy{};
-            copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            copy.extent = {width, height, 1};
-            vkCmdCopyImage(cmd, output.handle, general, dst->handle, general, 1, &copy);
-            barrier(*dst, general, VK_ACCESS_TRANSFER_WRITE_BIT, 0, family, VK_QUEUE_FAMILY_FOREIGN_EXT);
+            if (!dst->storage) {
+                barrier(output, general, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+                barrier(*dst, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_QUEUE_FAMILY_FOREIGN_EXT, family);
+                vkCmdCopyImage(cmd, output.handle, general, dst->handle, general, 1, &rect);
+            }
+            barrier(*dst, general, dst->storage ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_TRANSFER_WRITE_BIT,
+                    0, family, VK_QUEUE_FAMILY_FOREIGN_EXT);
         }
         CHECK(vkEndCommandBuffer(cmd));
         CHECK(vkResetFences(dev, 1, &fence));

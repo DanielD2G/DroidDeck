@@ -41,6 +41,7 @@ struct vkd3d_queue {
     unsigned command_queue_count, vk_queue_flags;
     struct d3d12_command_queue *command_queues[3];
     uint64_t submission_timeline;
+    _Atomic uint64_t last_compute_timeline;
 };
 struct d3d12_command_queue {
     struct d3d12_device *device;
@@ -119,6 +120,19 @@ int main(void) {
         submit(&direct);
         assert(waited == (i < 2 ? 0 : (i - 1) * 7));
     }
+    waited = 0;
+    physical.last_compute_timeline = direct.last_submission_timeline_value + 1;
+    submit(&direct);
+    assert(waited == direct.last_submission_timeline_value);
+    direct.last_submission_timeline_value += 3;
+    waited = 0;
+    physical.last_compute_timeline = direct.last_submission_timeline_value + 2;
+    submit(&direct);
+    assert(waited == direct.last_submission_timeline_value - 3);
+    direct.last_submission_timeline_value += 4;
+    waited = 0;
+    submit(&direct);
+    assert(waited == direct.last_submission_timeline_value - 4);
     waited = 0;
     now += VKD3D_QUEUE_INACTIVE_THRESHOLD_NS - 1;
     assert(needs(&direct));

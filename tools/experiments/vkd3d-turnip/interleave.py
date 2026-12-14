@@ -45,6 +45,10 @@ def package(results, vkd3d, i386, trial="interleave"):
             for name, data in dlls.items():
                 archive.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
         version = "cae8353-turnip-peer-" + mode
+        if trial == "adaptive":
+            version = "cae8353-turnip-" + ("peer-baseline" if mode == "control" else "adaptive")
+        elif trial == "interleave" and mode == "candidate":
+            version = "cae8353-turnip-adaptive"
         if trial == "ubwc":
             version = "cae8353-turnip-" + ("peer-candidate" if mode == "control" else "private-ubwc")
         if trial == "scoped":

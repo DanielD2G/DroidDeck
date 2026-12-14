@@ -16,9 +16,19 @@ motion or UI mask. A scene cut holds A for the extra refresh interval.
 A busy GPU or a missing output buffer skips the midpoint. An incompatible
 driver falls back to real frames.
 
+The output log reports `AHB storage` or `copy` for the first midpoint. Direct
+output requires a compatible import, matching buffer usage and storage format
+support. Each pool entry can independently fall back to a private output and
+a transfer. Both routes keep the two color snapshots and release the producer
+on the first fence. The initial history seed needs no output allocation.
+
 At 30 FPS, placing B after its midpoint schedules B about 16.7 ms later
 than placing B first. The pacing logic can also reserve one panel refresh
 for GPU work. Measure input latency separately from presentation cadence.
+With a local cap, a real frame can start composition on arrival after its
+deadline if the current refresh still has more than 1 ms left. An early frame
+stays queued for the normal tick. The compositor rechecks the deadline when
+the idle callback runs.
 
 The engine requires a compatible Qualcomm driver, SDR, a fullscreen game
 layer, Zero-copy presentation and enough panel refreshes. The game renders its

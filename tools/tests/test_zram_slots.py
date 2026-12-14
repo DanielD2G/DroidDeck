@@ -86,7 +86,21 @@ int main(void) {
   FILE *pagemap = tmpfile();
   assert(pagemap);
   int fd = fileno(pagemap);
+  for (zr_page = 4096; zr_page <= 65536; zr_page *= 4) {
+    assert(zr_visit_limit(1, 2, 1) == 512);
+    assert(zr_visit_limit(1, 2, 256 * ZR_CHUNK / zr_page) == 1024);
+    assert(zr_visit_limit(1, 2, ~0UL) == 2048);
+    assert(zr_visit_limit(0, 2, ~0UL) == ZR_INLINE_CHUNKS);
+    assert(zr_visit_limit(1, 3, 1) == ZR_FAILED);
+    assert(zr_visit_limit(1, 1, 1) == ZR_FAILED);
+  }
   zr_page = 4096;
+  zr_visits = zr_visit_limit(1, 2, 1);
+  zr_trim(-1, 0, 600 * ZR_CHUNK, 1, 0, 0, ~0UL);
+  assert(!zr_visits && zr_cursor == 512 * ZR_CHUNK);
+  zr_visits = zr_visit_limit(1, 2, 1);
+  zr_trim(-1, 0, 600 * ZR_CHUNK, 1, 0, zr_cursor, ~0UL);
+  assert(zr_visits == 512 - 88 && zr_cursor == 600 * ZR_CHUNK);
   assert(ftruncate(fd, ZR_CHUNK / zr_page * sizeof(uint64_t)) == 0);
   struct zr_slot *slot = zr_slot(0, 1);
   slot->gen = zr_gen;

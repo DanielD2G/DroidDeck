@@ -25,7 +25,9 @@ def build(source, vkd3d, results, dest, *, trial=None):
     modes = (
         ["control", "strided"] if turnip_only else ["control", "candidate", "compact"]
     )
-    if trial == "branches":
+    if trial == "lrz":
+        modes = ["control", "lrz"]
+    elif trial == "branches":
         modes = ["square-params", "common", "loop-schedule"]
     elif trial == "square":
         modes = ["hoist", "inline", "square"]
@@ -74,7 +76,7 @@ def build(source, vkd3d, results, dest, *, trial=None):
 
 if __name__ == "__main__":
     source, vk, results, dest = sys.argv[1:]
-    trials = ("--select", "--tile", "--paired", "--hoist", "--fragment", "--coarse", "--subgroup",
+    trials = ("--lrz", "--select", "--tile", "--paired", "--hoist", "--fragment", "--coarse", "--subgroup",
               "--record", "--lanes", "--wave-div", "--shared3", "--wave-shared", "--draws", "--occupancy", "--square", "--square-params", "--instance", "--invocations", "--texture", "--branches")
     build(
         Path(source),

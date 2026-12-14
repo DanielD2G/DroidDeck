@@ -46,6 +46,7 @@ static struct wl_event_source *wl_event_loop_add_idle(void *loop, void (*func)(v
 static struct wl_event_source *wl_event_loop_add_timer(void *loop, int (*func)(void *), void *data) { return &timer_source; }
 static int wl_event_source_timer_update(struct wl_event_source *source, int ms) { timers_armed++; return 0; }
 static int vkp_framegen_active(void) { return framegen; }
+static int vkp_snapdragon_active(void) { return framegen == 2; }
 static int vkp_apply_window_request(void) { return window_requests; }
 static int vkp_effects_sync(void) { return effects_changes; }
 static int vkp_cardboard_pose_changed(void) { return pose_changes; }
@@ -200,6 +201,35 @@ int main(void) {
         assert(renders - r0 == c + 1);
     }
 
+    for (int fg = 0; fg <= 2; fg++) {
+        framegen = fg;
+        g_release_unpaced = 0;
+        g_fps_limit = g_scene_limit = 30;
+        tick(t += refresh);
+        g_scene_due_ns = t + 2 * ms;
+        r0 = renders;
+        arrive(ms);
+        assert(!idle_func);
+        arrive(ms);
+        run_idle();
+        assert(renders == r0 + (fg != 1));
+        tick(t += refresh);
+        assert(renders == r0 + 1);
+        arrive(refresh - ms / 2);
+        assert(!idle_func);
+        tick(t += refresh);
+        assert(renders == r0 + 2);
+        arrive(2 * ms);
+        g_scene_due_ns = t + 4 * ms;
+        run_idle();
+        assert(renders == r0 + 2);
+        tick(t += refresh);
+        assert(renders == r0 + 3);
+    }
+    g_release_unpaced = 1;
+    g_fps_limit = g_scene_limit = framegen = 0;
+    g_scene_due_ns = 0;
+
     /* black frame insertion alternates the scene and black on every tick, and arrivals draw nothing */
     {
         const int idles_before = idles_added;
@@ -252,9 +282,10 @@ int main(void) {
     }
 
     /* without screen ticks the fallback timer still draws */
+    const int before_fallback = idles_added;
     clock_ns += 200000000LL;
     schedule_render();
-    assert(idles_added == idles && g_fallback_armed == 1 && timers_armed == 1);
+    assert(idles_added == before_fallback && g_fallback_armed == 1 && timers_armed == 1);
     g_rendered_tick_ns = g_tick_vsync_ns;
     g_tick_spare = 0; g_scene_queues = 1;
     assert(!tick_takes_scene());

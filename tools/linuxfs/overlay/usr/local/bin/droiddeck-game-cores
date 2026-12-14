@@ -18,6 +18,7 @@ RETRY_AFTER = 60.0
 RETRY_LIMIT = 960.0
 TOP_ENTER = 0.3
 TOP_LEAVE = 0.1
+TOP_MARGIN = 0.1
 TOP_THREADS = 2
 ALL = "all"
 TOP = "top"
@@ -71,7 +72,7 @@ def comm(proc, pid):
 
 def pick_top(top, shares, limit):
     wanted = [tid for tid, share in shares.items() if share >= (TOP_LEAVE if tid in top else TOP_ENTER)]
-    wanted.sort(key=lambda tid: (tid not in top, -shares[tid]))
+    wanted.sort(key=lambda tid: (-(shares[tid] + (TOP_MARGIN if tid in top else 0)), tid not in top, tid))
     return set(wanted[:limit])
 
 

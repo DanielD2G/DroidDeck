@@ -64,6 +64,7 @@ static struct {
 
 
 static int g_engine_kind = -1;
+static int64_t g_zero_idle_since;
 static int g_engine_cache_gen = -1;
 static int g_engine_ok;
 static _Atomic int g_failed_kind = -1;
@@ -491,6 +492,7 @@ int vkp_framegen_extra_images(void) {
 }
 
 static int ensure_engine(int kind) {
+    g_zero_idle_since = 0;
     const int cache_gen = atomic_load(&g_cache_gen);
     if (g_engine_ok && g_engine_kind == kind && (kind != VKP_FG_ENGINE_LSFG || g_engine_cache_gen == cache_gen))
         return 1;
@@ -916,7 +918,23 @@ int vkp_framegen_answer_fd(void) { return fge_lsfg_npu_answer_fd(); }
 int vkp_framegen_late_real(void) { return g_engine_ok && fge_lsfg_npu_active(); }
 
 void vkp_framegen_idle(void) {
-    if (g_engine_ok) fge_idle();
+    if (!g_engine_ok) return;
+    if (g_engine_kind != VKP_FG_ENGINE_ZEROFG) {
+        fge_idle();
+        return;
+    }
+    if (atomic_load(&g_armed) && atomic_load(&g_kind) == VKP_FG_ENGINE_ZEROFG) {
+        g_zero_idle_since = 0;
+        return;
+    }
+    const int64_t now = now_ns();
+    if (!g_zero_idle_since) g_zero_idle_since = now;
+    if (now - g_zero_idle_since < 250000000LL || !destroy_ring()) return;
+    fge_stop();
+    g_engine_ok = 0;
+    g_engine_kind = -1;
+    g_run_pending = g_planned = g_out_gens = 0;
+    g_completion_issue = g_zero_idle_since = 0;
 }
 
 void vkp_framegen_presented(int generated) {

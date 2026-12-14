@@ -861,6 +861,14 @@ static int zr_spill(void) {
 }
 #endif
 
+static unsigned long zr_visit_limit(int worker, int mode, unsigned long pages) {
+  if (!worker) return ZR_INLINE_CHUNKS;
+  if (mode != 2) return ZR_FAILED;
+  unsigned long chunks = pages / (ZR_CHUNK / zr_page);
+  if (chunks >= 512) return 2048;
+  return chunks < 128 ? 512 : chunks * 4;
+}
+
 static void zr_request(int worker) {
   unsigned long want = 0;
 #if defined(__aarch64__)
@@ -886,7 +894,7 @@ static void zr_request(int worker) {
     return;
   }
   if (!worker && want > ZR_INLINE_KB / (zr_page / 1024)) want = ZR_INLINE_KB / (zr_page / 1024);
-  zr_visits = worker ? ZR_FAILED : ZR_INLINE_CHUNKS;
+  zr_visits = zr_visit_limit(worker, mode, want);
   if (mode > 0) zr_ack(-1, mode > 1 ? ".trim." : ".ack.");
   if (mode < 2) {
     zr_walk(mode, 1, 0, 0);
@@ -896,7 +904,7 @@ static void zr_request(int worker) {
   }
   unsigned long from = zr_cursor;
   unsigned long done = zr_walk(mode, want, from, ~0UL);
-  if (done < want && from > 0) done += zr_walk(mode, want - done, 0, from);
+  if (done < want && from > 0 && zr_visits) done += zr_walk(mode, want - done, 0, from);
   zr_ack((long)(done * (zr_page / 1024)), ".trim.");
 }
 
