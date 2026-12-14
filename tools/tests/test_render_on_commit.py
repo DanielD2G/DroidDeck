@@ -46,7 +46,6 @@ static struct wl_event_source *wl_event_loop_add_idle(void *loop, void (*func)(v
 static struct wl_event_source *wl_event_loop_add_timer(void *loop, int (*func)(void *), void *data) { return &timer_source; }
 static int wl_event_source_timer_update(struct wl_event_source *source, int ms) { timers_armed++; return 0; }
 static int vkp_framegen_active(void) { return framegen; }
-static int vkp_snapdragon_active(void) { return framegen == 2; }
 static int vkp_apply_window_request(void) { return window_requests; }
 static int vkp_effects_sync(void) { return effects_changes; }
 static int vkp_cardboard_pose_changed(void) { return pose_changes; }
@@ -211,8 +210,8 @@ int main(void) {
         arrive(ms);
         assert(!idle_func);
         arrive(ms);
-        run_idle();
-        assert(renders == r0 + (fg != 1));
+        assert(!idle_func);
+        assert(renders == r0);
         tick(t += refresh);
         assert(renders == r0 + 1);
         arrive(refresh - ms / 2);
