@@ -13,7 +13,7 @@
         <item>Váš ovladač se Steamu hlásí jako ovladač Steam Deck. V nastavení relace ho přepněte na Steam Controller, DualShock 4, DualSense nebo Xbox 360; použije se od příští relace.</item>
         <item>Podržením Zpět na ovladači otevřete nabídku Quick Access ve Steamu. V nastavení relace musí být zapnuté Podržení Zpět pro zkratky Steam.</item>
         <item>Chování na pozadí určuje, co se stane po opuštění aplikace: Nativní připraví Steam na uspání, Automaticky ho pozastaví, Manuální čeká na Obnovit, Nikdy ho nechá běžet.</item>
-        <item>DroidDeck → Výkon → Limit snímků</item>
+        <item>Hry ze Steamu používají Frame Limit ze Steamu v Quick Access. Displej se přepne na obnovovací frekvenci, kterou limit dělí beze zbytku, pokud nějaká existuje.</item>
         <item>Režim nízkého zpoždění v nabídce relace posílá vstup z ovladače rychlostí 1000 Hz místo 250 Hz za cenu o něco vyššího zatížení procesoru a baterie.</item>
         <item>Každá hra má vlastní profil s nastavením Proton, FEX, komponent a prostředí.</item>
         <item>Nabídka relace obsahuje přepínač mikrofonu pro hlasový chat a tlačítko Pozastavit teď, které relaci na požádání zmrazí.</item>
@@ -688,7 +688,7 @@
     <string name="driver_delete_in_use">Jeho soubory se odstraní. Používá se, takže převezme výchozí.</string>
     <string name="drawer_page_display">Displej</string>
     <string name="drawer_frame_limit">Limit snímků</string>
-    <string name="drawer_frame_limit_note">Omezí tuto hru. Displej se přepne na obnovovací frekvenci, kterou limit beze zbytku dělí, pokud nějakou má; jiné limity mohou působit nerovnoměrně.</string>
+    <string name="drawer_frame_limit_note">Omezí tuto hru. Displej se přepne na obnovovací frekvenci, kterou limit beze zbytku dělí, pokud nějakou má; jiné limity mohou působit nerovnoměrně. Hry ze Steamu používají Limit snímků Steamu v nabídce Rychlý přístup.</string>
     <string name="drawer_bfi">Vkládání černých snímků</string>
     <string name="drawer_bfi_note">Ostřejší pohyb: po každém snímku následuje černé obnovení. Vyžaduje 100 Hz a více; hra běží na polovině obnovovací frekvence a je tmavší. Vypnuto při generování snímků.</string>
     <string name="drawer_page_effects">Efekty</string>

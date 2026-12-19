@@ -13,7 +13,7 @@
         <item>Ohjaimesi näkyy Steamille Steam Deck -ohjaimena. Vaihda se Steam Controller-, DualShock 4-, DualSense- tai Xbox 360 -ohjaimeksi istunnon asetuksissa; muutos tulee voimaan seuraavassa istunnossa.</item>
         <item>Pidä ohjaimen Takaisin-painiketta pohjassa avataksesi Steamin Pikavalikon. Asetuksen Pidä Takaisin pohjassa Steam-pikanäppäimille on oltava päällä istunnon asetuksissa.</item>
         <item>Taustatoiminta määrää, mitä tapahtuu, kun poistut sovelluksesta: Natiivi valmistelee Steamin lepotilaan, Automaattinen keskeyttää sen, Manuaalinen odottaa Jatka-painiketta, Ei koskaan pitää sen käynnissä.</item>
-        <item>DroidDeck → Suorituskyky → Kuvanopeusraja</item>
+        <item>Steam-pelit käyttävät Steamin Kuvanopeusrajaa Pikavalikossa. Näyttö vaihtaa virkistystaajuuteen, jolla raja jakautuu tasan, jos sellainen on.</item>
         <item>Matalan viiveen tila istuntovalikossa lähettää ohjaimen syötteen 1000 Hz:n taajuudella 250 Hz:n sijaan, hieman suuremmalla suoritin- ja akunkulutuksella.</item>
         <item>Jokaisella pelillä on oma profiilinsa, jossa on Proton-, FEX-, komponentti- ja ympäristöasetukset.</item>
         <item>Istuntovalikossa on mikrofonin kytkin puhekeskustelua varten ja Keskeytä nyt -painike istunnon jäädyttämiseen tarvittaessa.</item>
@@ -684,7 +684,7 @@
     <string name="driver_delete_in_use">Sen tiedostot poistetaan. Se on käytössä, joten oletus ottaa sen paikan.</string>
     <string name="drawer_page_display">Näyttö</string>
     <string name="drawer_frame_limit">Kuvanopeusraja</string>
-    <string name="drawer_frame_limit_note">Rajoittaa tätä peliä. Näyttö vaihtaa virkistystaajuuteen, joka on rajan tasakerrannainen, jos sellainen on; muut rajat voivat näyttää epätasaisilta.</string>
+    <string name="drawer_frame_limit_note">Rajoittaa tätä peliä. Näyttö vaihtaa virkistystaajuuteen, joka on rajan tasakerrannainen, jos sellainen on; muut rajat voivat näyttää epätasaisilta. Steam-pelit käyttävät Steamin Frame Limit -asetusta Pikavalikossa.</string>
     <string name="drawer_bfi">Mustien kuvien lisäys</string>
     <string name="drawer_bfi_note">Terävämpi liike: jokaista kuvaa seuraa musta päivitys. Vaatii vähintään 100 Hz; peli pyörii puolella virkistystaajuudesta ja näyttää tummemmalta. Pois päältä kuvien generoinnin aikana.</string>
     <string name="drawer_page_effects">Tehosteet</string>

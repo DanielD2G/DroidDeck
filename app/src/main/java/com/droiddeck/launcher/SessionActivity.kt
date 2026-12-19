@@ -3801,7 +3801,7 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
     }
 
     private fun localFpsLimit(): Int =
-        if (SessionState.mode == SessionService.MODE_STEAM || noSteamSession()) SessionState.fpsLimit else 0
+        if (noSteamSession()) SessionState.fpsLimit else 0
 
     private fun compositorFpsLimit(): Int = SessionPrefs.compositorFpsLimit(
         mirrorRefreshLimit(), localFpsLimit(), hostCap = hostFrameCap(),

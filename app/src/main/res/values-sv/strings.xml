@@ -13,7 +13,7 @@
         <item>Din kontroll visas för Steam som en Steam Deck-kontroll. Byt till en Steam Controller-, DualShock 4-, DualSense- eller Xbox 360-kontroll i sessionsinställningarna; det gäller från nästa session.</item>
         <item>Håll Bakåt på kontrollen för att öppna Steams Snabbåtkomst-meny. Håll Bakåt för Steam-genvägar måste vara på i sessionsinställningarna.</item>
         <item>Bakgrundsbeteende avgör vad som händer när du lämnar appen: Inbyggd förbereder Steam för vila, Auto pausar den, Manuell väntar på Återuppta, Aldrig håller den igång.</item>
-        <item>DroidDeck → Prestanda → Bildgräns</item>
+        <item>Steam-spel använder Steams Bildgräns i Snabbåtkomst. Skärmen växlar till en uppdateringsfrekvens som gränsen delas jämnt av när det finns en.</item>
         <item>Läge för låg latens i sessionsmenyn skickar kontrollinmatning med 1000 Hz i stället för 250 Hz, mot lite mer CPU och batteri.</item>
         <item>Varje spel har en egen profil med Proton, FEX, komponenter och miljöinställningar.</item>
         <item>Sessionsmenyn har en mikrofonknapp för röstchatt och en Pausa nu-knapp för att frysa sessionen när du vill.</item>
@@ -684,7 +684,7 @@
     <string name="driver_delete_in_use">Dess filer tas bort. Den används, så standarden tar över.</string>
     <string name="drawer_page_display">Skärm</string>
     <string name="drawer_frame_limit">Bildgräns</string>
-    <string name="drawer_frame_limit_note">Begränsar det här spelet. Skärmen byter till en uppdateringsfrekvens som gränsen delar jämnt när en sådan finns; andra gränser kan se ojämna ut.</string>
+    <string name="drawer_frame_limit_note">Begränsar det här spelet. Skärmen byter till en uppdateringsfrekvens som gränsen delar jämnt när en sådan finns; andra gränser kan se ojämna ut. Steam-spel använder Steams Frame Limit i snabbåtkomstmenyn.</string>
     <string name="drawer_bfi">Infogning av svarta bilder</string>
     <string name="drawer_bfi_note">Skarpare rörelser: varje bild följs av en svart uppdatering. Kräver 100 Hz eller mer; spelet körs på halva uppdateringsfrekvensen och ser mörkare ut. Av medan bildgenerering är på.</string>
     <string name="drawer_page_effects">Effekter</string>

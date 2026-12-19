@@ -987,17 +987,23 @@ private fun DrawerControllerPage(host: MenuHost, a: DrawerActions, padConnected:
 @Composable
 private fun DrawerPerformancePage(host: MenuHost, a: DrawerActions, track: (String) -> Modifier) {
     val offLabel = stringResource(R.string.frame_gen_off)
-    val canLimit = a.direct || a.steam
-    val limit = if (canLimit && a.fpsLimit > 0) "${stringResource(R.string.drawer_frame_limit)} ${a.fpsLimit}" else null
+    val limit = if (a.direct && a.fpsLimit > 0) "${stringResource(R.string.drawer_frame_limit)} ${a.fpsLimit}" else null
     SettingsGroup(stringResource(R.string.drawer_section_pacing), key = "performance-pacing", detail = summary(limit)) {
-        if (canLimit) SliderRow(
-            stringResource(R.string.drawer_frame_limit),
-            stringResource(if (a.steam) R.string.drawer_local_steam_limit else R.string.drawer_frame_limit_note),
+        if (a.direct) SliderRow(
+            stringResource(R.string.drawer_frame_limit), stringResource(R.string.drawer_frame_limit_note),
             a.fpsLimit.takeIf { it > 0 } ?: SessionPrefs.FPS_LIMIT_OFF,
             SessionPrefs.FPS_LIMIT_OFF..SessionPrefs.FPS_LIMIT_MAX, step = 5,
             format = { if (it <= SessionPrefs.FPS_LIMIT_OFF) offLabel else it.toString() },
             modifier = track("fps-limit"),
             onChange = { a.onFpsLimit(if (it <= SessionPrefs.FPS_LIMIT_OFF) 0 else it) })
+        if (a.steam && !a.direct && a.onQam != null) SettingsRow(
+            stringResource(R.string.drawer_frame_limit), stringResource(R.string.drawer_frame_limit_steam_hint),
+        ) {
+            DrawerOutlineButton(stringResource(R.string.drawer_open_steam_qam), modifier = track("fps-limit-steam")) {
+                host.open = null
+                a.onQam?.invoke()
+            }
+        }
         if (a.blackFrameInsertionAvailable) ToggleRow(host, "bfi", stringResource(R.string.drawer_bfi),
             stringResource(R.string.drawer_bfi_note), a.blackFrameInsertion,
             chipModifier = track("bfi"), onChange = a.onBlackFrameInsertion)

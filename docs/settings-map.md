@@ -85,7 +85,7 @@ Links of the form `droiddeck://settings/<section>` open a Settings section direc
 
 | Setting | Where | Also matches |
 | --- | --- | --- |
-| Frame limit | In-game menu › Performance | fps, cap, limit, steam games, non-steam, desktop |
+| Frame limit | In-game menu › Performance | fps, cap, limit, non-steam, desktop |
 | Engine | In-game menu › Frame generation | lsfg, lossless, snapdragon, adreno, fps |
 | Scaling filter | In-game menu › Display | upscale, fsr, sharpness |
 | Low latency mode | In-game menu › Performance | latency, controller, gamepad, touch |
@@ -114,6 +114,7 @@ Links of the form `droiddeck://settings/<section>` open a Settings section direc
 
 | Setting | Where | Also matches |
 | --- | --- | --- |
+| Frame limit | Steam quick menu (•••) › Performance | fps, cap, limit, steam games |
 | Performance | Steam quick menu (•••) | performance overlay, fps, counter, tdp |
 
 ## Steam or Desktop options (swipe up)

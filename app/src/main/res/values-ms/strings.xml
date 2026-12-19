@@ -13,7 +13,7 @@
         <item>Pengawal anda dipaparkan kepada Steam sebagai pengawal Steam Deck. Tukarkannya kepada pad Steam Controller, DualShock 4, DualSense atau Xbox 360 dalam tetapan sesi; ia berkuat kuasa pada sesi seterusnya.</item>
         <item>Tahan Kembali pada pengawal anda untuk membuka menu Akses pantas Steam. Tahan Kembali untuk pintasan Steam mesti dihidupkan dalam tetapan sesi.</item>
         <item>Gelagat latar belakang menentukan apa yang berlaku apabila anda meninggalkan apl: Asli menyediakan Steam untuk tidur, Auto menjedanya, Manual menunggu Sambung, Tidak pernah membiarkannya terus berjalan.</item>
-        <item>DroidDeck → Prestasi → Had bingkai</item>
+        <item>Permainan Steam menggunakan Had bingkai Steam dalam Akses pantas. Paparan bertukar kepada kadar segar semula yang boleh dibahagi sama rata oleh had itu apabila ada.</item>
         <item>Mod kependaman rendah dalam menu sesi menghantar input pengawal pada 1000 Hz dan bukannya 250 Hz, dengan sedikit lebih CPU dan bateri.</item>
         <item>Setiap permainan mempunyai profilnya sendiri dengan Proton, FEX, komponen dan tetapan persekitaran.</item>
         <item>Menu sesi mempunyai togol mikrofon untuk sembang suara dan butang Gantung sekarang untuk membekukan sesi apabila diperlukan.</item>
@@ -682,7 +682,7 @@
     <string name="driver_delete_in_use">Failnya dialih keluar. Ia sedang digunakan, jadi lalai mengambil alih.</string>
     <string name="drawer_page_display">Paparan</string>
     <string name="drawer_frame_limit">Had bingkai</string>
-    <string name="drawer_frame_limit_note">Mengehadkan permainan ini. Paparan bertukar kepada kadar segar semula yang boleh dibahagi sama rata dengan had jika ada; had lain mungkin kelihatan tidak sekata.</string>
+    <string name="drawer_frame_limit_note">Mengehadkan permainan ini. Paparan bertukar kepada kadar segar semula yang boleh dibahagi sama rata dengan had jika ada; had lain mungkin kelihatan tidak sekata. Permainan Steam menggunakan Frame Limit Steam dalam menu Akses Pantas.</string>
     <string name="drawer_bfi">Sisipan bingkai hitam</string>
     <string name="drawer_bfi_note">Gerakan lebih tajam: setiap bingkai diikuti segar semula hitam. Perlu 100 Hz atau lebih; permainan berjalan pada separuh kadar segar semula dan kelihatan lebih gelap. Dimatikan semasa penjanaan bingkai.</string>
     <string name="drawer_page_effects">Kesan</string>

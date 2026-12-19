@@ -294,7 +294,7 @@ void vkp_snapdragon_route(int enabled) {
 
 void vkp_snapdragon_shown(int generated) {
     if (generated < 0) {
-        mark_failed(VKP_FG_ENGINE_SNAPDRAGON);
+        mark_failed(VKP_FG_ENGINE_SNAPDRAGON, g_engine_cache_gen, atomic_load(&g_engine_flow_gen));
         FGLOG("Snapdragon optical flow failed, showing real frames only");
         vkp_snapdragon_route(0);
     }

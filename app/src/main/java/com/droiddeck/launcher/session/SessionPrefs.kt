@@ -446,7 +446,6 @@ object SessionPrefs {
 
     fun fpsLimitKey(mode: String?, game: String?): String? = when (mode) {
         SessionService.MODE_RUN -> game?.trim()?.takeIf(com.droiddeck.launcher.frontend.GameLaunchLink::validId)?.let { "fpsLimit.game.$it" }
-        SessionService.MODE_STEAM -> "fpsLimit.steam"
         SessionService.MODE_DESKTOP -> "fpsLimit.desktop"
         else -> null
     }

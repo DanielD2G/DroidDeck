@@ -13,7 +13,7 @@
         <item>你的手柄在 Steam 中显示为 Steam Deck 手柄。可在会话设置中切换为 Steam Controller、DualShock 4、DualSense 或 Xbox 360 手柄，下次会话生效。</item>
         <item>长按手柄上的返回键可打开 Steam 的快捷访问菜单。必须在会话设置中开启“长按返回键使用 Steam 快捷操作”。</item>
         <item>后台行为决定你离开应用时会发生什么：原生会让 Steam 做好睡眠准备，自动会暂停，手动会等待点按恢复，“从不”则保持运行。</item>
-        <item>DroidDeck → 性能 → 帧率限制</item>
+        <item>Steam 游戏使用快捷访问中 Steam 的帧率限制。如果存在能被该上限整除的刷新率，显示器会切换到该刷新率。</item>
         <item>会话菜单中的低延迟模式会以 1000 Hz 而非 250 Hz 发送手柄输入，代价是略多一点 CPU 和电量消耗。</item>
         <item>每个游戏都有自己的配置档案，包含 Proton、FEX、组件和环境设置。</item>
         <item>会话菜单里有用于语音聊天的麦克风开关，以及可随时冻结会话的“立即暂停”按钮。</item>
@@ -682,7 +682,7 @@
     <string name="driver_delete_in_use">文件将被移除。该驱动正在使用，将由默认驱动接管。</string>
     <string name="drawer_page_display">显示</string>
     <string name="drawer_frame_limit">帧率限制</string>
-    <string name="drawer_frame_limit_note">限制此游戏的帧率。如有能被上限整除的刷新率，显示屏会切换到该刷新率；其他上限可能导致画面不均匀。</string>
+    <string name="drawer_frame_limit_note">限制此游戏的帧率。如有能被上限整除的刷新率，显示屏会切换到该刷新率；其他上限可能导致画面不均匀。Steam 游戏请使用快捷访问菜单中的 Steam 帧率限制。</string>
     <string name="drawer_bfi">黑帧插入</string>
     <string name="drawer_bfi_note">动态更清晰：每帧之后插入一次黑色刷新。需要 100 Hz 或更高；游戏以一半刷新率运行，画面更暗。开启帧生成时不可用。</string>
     <string name="drawer_page_effects">画面效果</string>

@@ -53,11 +53,15 @@ object PerfMode {
     }
 
     fun peakRefreshCap(context: Context): Float {
-        val peak = try {
-            Settings.System.getFloat(context.contentResolver, "peak_refresh_rate")
+        fun read(name: String) = try {
+            Settings.System.getFloat(context.contentResolver, name)
         } catch (_: Throwable) { 0f }
-        return if (peak >= 1f) peak else Float.POSITIVE_INFINITY
+        return peakRefreshCap(read("peak_refresh_rate"), read("min_refresh_rate"))
     }
+
+    // Android's peak vote is max(min, peak): Lenovo's refresh setting stores 60 as peak and the chosen rate as min.
+    internal fun peakRefreshCap(peak: Float, min: Float): Float =
+        if (peak >= 1f) maxOf(peak, min) else Float.POSITIVE_INFINITY
 
     private fun refreshCap(context: Context, refreshLimit: Int): Float =
         minOf(peakRefreshCap(context), refreshLimit.takeIf { it > 0 }?.toFloat() ?: Float.POSITIVE_INFINITY)

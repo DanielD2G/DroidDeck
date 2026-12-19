@@ -13,7 +13,7 @@
         <item>Kontrolleren din vises for Steam som en Steam Deck-kontroller. Bytt til en Steam Controller, DualShock 4, DualSense eller Xbox 360-kontroller i øktinnstillingene; det gjelder fra neste økt.</item>
         <item>Hold Tilbake på kontrolleren for å åpne Steams Hurtigmeny. Hold Tilbake for Steam-snarveier må være slått på i øktinnstillingene.</item>
         <item>Bakgrunnsoppførsel bestemmer hva som skjer når du forlater appen: Nativ gjør Steam klar for hvilemodus, Auto setter det på pause, Manuell venter på Gjenoppta, Aldri lar det kjøre.</item>
-        <item>DroidDeck → Ytelse → Bildefrekvensgrense</item>
+        <item>Steam-spill bruker Steams Bildefrekvensgrense i Hurtigmeny. Skjermen bytter til en oppdateringsfrekvens som grensen går opp i, når det finnes en.</item>
         <item>Modus for lav forsinkelse i øktmenyen sender kontrollerinndata med 1000 Hz i stedet for 250 Hz, mot litt mer CPU og batteribruk.</item>
         <item>Hvert spill har sin egen profil med Proton, FEX, komponenter og miljøinnstillinger.</item>
         <item>Øktmenyen har en mikrofonbryter for talechat og en Sett på pause nå-knapp for å fryse økten ved behov.</item>
@@ -684,7 +684,7 @@
     <string name="driver_delete_in_use">Filene fjernes. Den er i bruk, så standarden tar over.</string>
     <string name="drawer_page_display">Skjerm</string>
     <string name="drawer_frame_limit">Bildefrekvensgrense</string>
-    <string name="drawer_frame_limit_note">Begrenser dette spillet. Skjermen bytter til en oppdateringsfrekvens som grensen går opp i når det finnes en; andre grenser kan se ujevne ut.</string>
+    <string name="drawer_frame_limit_note">Begrenser dette spillet. Skjermen bytter til en oppdateringsfrekvens som grensen går opp i når det finnes en; andre grenser kan se ujevne ut. Steam-spill bruker Steams Frame Limit i Hurtigmenyen.</string>
     <string name="drawer_bfi">Innsetting av svarte bilder</string>
     <string name="drawer_bfi_note">Skarpere bevegelse: hvert bilde etterfølges av en svart oppdatering. Krever 100 Hz eller mer; spillet kjører på halv oppdateringsfrekvens og ser mørkere ut. Av mens bildegenerering er på.</string>
     <string name="drawer_page_effects">Effekter</string>

@@ -136,6 +136,7 @@ python3 tools/release/axml_rename.py "${apk}" "${work}/renamed.apk" \
     "${P}.pairingguide=${pkg}.pairingguide" "${P}.pin=${pkg}.pin" \
     "${P}.documents=${pkg}.documents" "${P}.home=${pkg}.home" "${P}.agent=${pkg}.agent" "${P}.agentchat=${pkg}.agentchat" \
     "${P}.vr_recovery=${pkg}.vr_recovery" "${P}.devicecode=${pkg}.devicecode" "${P}.dualscreen=${pkg}.dualscreen" "${P}.typing=${pkg}.typing" \
+    "${P}.keeptop=${pkg}.keeptop" \
     "${P}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION=${pkg}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
 got=$("${build_tools}/aapt" dump badging "${work}/renamed.apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
 [[ "${got}" = "${pkg}" ]] || die "the renamed apk says package '${got}', not '${pkg}'"

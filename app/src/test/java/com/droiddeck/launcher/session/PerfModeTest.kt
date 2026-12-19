@@ -145,4 +145,11 @@ class PerfModeTest {
         assertEquals(120, PerfMode.pacedRate(0, 120, 120, 0))
         assertEquals(60, PerfMode.pacedRate(0, 60, 0, 45))
     }
+
+    @Test fun aMinimumRefreshSettingAbovePeakRaisesTheCapAsAndroidDoes() {
+        assertEquals(165f, PerfMode.peakRefreshCap(60f, 165f), 0f)
+        assertEquals(120f, PerfMode.peakRefreshCap(120f, 0f), 0f)
+        assertEquals(120f, PerfMode.peakRefreshCap(120f, 60f), 0f)
+        assertEquals(Float.POSITIVE_INFINITY, PerfMode.peakRefreshCap(0f, 165f), 0f)
+    }
 }
