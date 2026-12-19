@@ -256,6 +256,7 @@ uint32_t fge_lsfg_npu_queue_out(VkCommandBuffer c, const VkImage *i, const VkIma
 }
 void fge_lsfg_npu_queue_drop(void) {}
 int fge_lsfg_npu_answer_fd(void) { return -1; }
+void snapdragon_stop(void) {}
 void fge_lsfg_npu_set_t2_callbacks(const fge_t2_callbacks *cb) { (void)cb; }
 void fge_lsfg_npu_set_hud_hold(int on) { (void)on; }
 void fge_lsfg_npu_t2_set_rot(int rot) { (void)rot; }
@@ -355,7 +356,7 @@ int main(void) {
 '''
         with tempfile.TemporaryDirectory(prefix="droiddeck-ddfg-bridge-") as tmp:
             folder = Path(tmp)
-            for name in ("framegen_bridge.c", "framegen_bridge.h", "framegen_engine.h"):
+            for name in ("framegen_bridge.c", "framegen_bridge.h", "framegen_engine.h", "snapdragon_fg.h"):
                 shutil.copy(src / name, folder / name)
             (folder / "vk_loader.h").write_text(
                 "#include <vulkan/vulkan.h>\n"
