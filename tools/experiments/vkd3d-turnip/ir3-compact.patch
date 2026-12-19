@@ -1,0 +1,141 @@
+--- a/src/freedreno/ir3/ir3.h
++++ b/src/freedreno/ir3/ir3.h
+@@ -2324,7 +2324,7 @@
+ 
+ /* scheduling: */
+ bool ir3_sched_add_deps(struct ir3 *ir);
+-int ir3_sched(struct ir3 *ir);
++int ir3_sched(struct ir3 *ir, bool compact);
+ 
+ struct ir3_context;
+ bool ir3_postsched(struct ir3 *ir, struct ir3_shader_variant *v);
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -6218,7 +6218,7 @@
+    /* At this point, all the dead code should be long gone: */
+    assert(!IR3_PASS(ir, ir3_dce, so));
+ 
+-   ret = ir3_sched(ir);
++   ret = ir3_sched(ir, so->compact_schedule);
+    if (ret) {
+       DBG("SCHED failed!");
+       goto out;
+--- a/src/freedreno/ir3/ir3_sched.c
++++ b/src/freedreno/ir3/ir3_sched.c
+@@ -90,6 +90,7 @@
+ 
+    int remaining_kills;
+    int remaining_tex;
++   int sy_limit;
+ 
+    unsigned visit_gen;
+ 
+@@ -733,7 +734,8 @@
+     * and prevents unacceptably large increases in register pressure from too
+     * many outstanding texture instructions.
+     */
+-   if (ctx->sy_index - ctx->first_outstanding_sy_index >= 8 && is_sy_producer(instr))
++   if (ctx->sy_index - ctx->first_outstanding_sy_index >= ctx->sy_limit &&
++       is_sy_producer(instr))
+       return true;
+ 
+    if (ctx->ss_index - ctx->first_outstanding_ss_index >= 8 && is_ss_producer(instr))
+@@ -1351,12 +1353,13 @@
+ }
+ 
+ int
+-ir3_sched(struct ir3 *ir)
++ir3_sched(struct ir3 *ir, bool compact)
+ {
+    struct ir3_sched_ctx *ctx = rzalloc(NULL, struct ir3_sched_ctx);
+ 
+    ctx->ir = ir;
+    ctx->compiler = ir->compiler;
++   ctx->sy_limit = compact ? 2 : 8;
+ 
+    foreach_block (block, &ir->block_list) {
+       foreach_instr (instr, &block->instr_list) {
+--- a/src/freedreno/ir3/ir3_shader.c
++++ b/src/freedreno/ir3/ir3_shader.c
+@@ -641,13 +641,14 @@
+ 
+ static struct ir3_shader_variant *
+ create_variant(struct ir3_shader *shader, const struct ir3_shader_key *key,
+-               bool write_disasm, void *mem_ctx)
++               bool write_disasm, void *mem_ctx, bool compact)
+ {
+    struct ir3_shader_variant *v = alloc_variant(shader, key, NULL, mem_ctx);
+ 
+    if (!v)
+       goto fail;
+ 
++   v->compact_schedule = compact;
+    v->disasm_info.write_disasm = write_disasm;
+ 
+    if (needs_binning_variant(v)) {
+@@ -708,7 +709,45 @@
+                           const struct ir3_shader_key *key,
+                           bool keep_ir)
+ {
+-   return create_variant(shader, key, keep_ir, NULL);
++   struct ir3_shader_variant *v =
++      create_variant(shader, key, keep_ir, NULL, false);
++   if (!v || shader->type != MESA_SHADER_COMPUTE || shader->compiler->gen != 8 ||
++       shader->compiler->disk_cache || ir3_shader_override_path ||
++       !v->info.stp_count || !v->info.ldp_count)
++      return v;
++
++   /* A smaller window of outstanding texture loads can shorten live ranges.
++    * Only retry when the first schedule actually accesses private memory.
++    */
++   struct ir3_shader_variant *alt =
++      create_variant(shader, key, keep_ir, NULL, true);
++   if (!alt)
++      return v;
++
++   const struct ir3_info *a = &v->info, *b = &alt->info;
++   uint64_t before = (uint64_t)a->stp_count + a->ldp_count;
++   uint64_t after = (uint64_t)b->stp_count + b->ldp_count;
++   if (after * 2 <= before && b->stp_count <= a->stp_count &&
++       b->ldp_count <= a->ldp_count && b->max_waves >= a->max_waves &&
++       b->max_reg <= a->max_reg && b->max_half_reg <= a->max_half_reg &&
++       b->subgroup_size == a->subgroup_size &&
++       b->double_threadsize == a->double_threadsize &&
++       b->constlen == a->constlen && b->size <= a->size &&
++       alt->pvtmem_size <= v->pvtmem_size &&
++       b->preamble_instrs_count <= a->preamble_instrs_count &&
++       b->nops_count <= a->nops_count &&
++       after + b->instrs_count + b->sstall + b->systall <
++          before + a->instrs_count + a->sstall + a->systall) {
++      if (v->disasm_info.nir) {
++         ralloc_steal(alt, v->disasm_info.nir);
++         alt->disasm_info.nir = v->disasm_info.nir;
++      }
++      ralloc_free(v);
++      return alt;
++   }
++
++   ralloc_free(alt);
++   return v;
+ }
+ 
+ static inline struct ir3_shader_variant *
+@@ -736,7 +775,7 @@
+ 
+    if (!v) {
+       /* compile new variant if it doesn't exist already: */
+-      v = create_variant(shader, key, write_disasm, shader);
++      v = create_variant(shader, key, write_disasm, shader, false);
+       if (v) {
+          v->next = shader->variants;
+          shader->variants = v;
+--- a/src/freedreno/ir3/ir3_shader.h
++++ b/src/freedreno/ir3/ir3_shader.h
+@@ -652,6 +652,7 @@
+     * which is pointed to by so->binning:
+     */
+    bool binning_pass;
++   bool compact_schedule;
+    //	union {
+    struct ir3_shader_variant *binning;
+    struct ir3_shader_variant *nonbinning;

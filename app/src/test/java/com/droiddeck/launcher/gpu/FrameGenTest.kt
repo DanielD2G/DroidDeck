@@ -30,6 +30,18 @@ class FrameGenTest {
         assertEquals(FrameGen.Mode(FrameGen.ENGINE_LSFG, target = 90), FrameGen.mode(context))
     }
 
+    @Test fun snapdragonAlwaysUsesTwoAndRespectsGameOverrides() {
+        FrameGen.set(context, FrameGen.Mode(FrameGen.ENGINE_SNAPDRAGON, 4, target = 120))
+        val expected = FrameGen.Mode(FrameGen.ENGINE_SNAPDRAGON)
+        assertEquals(expected, FrameGen.mode(context, "2215430"))
+        assertEquals(2, FrameGen.mode(context).outputFactor)
+        FrameGen.setForGame(context, "2215430", FrameGen.Mode.OFF)
+        assertEquals(FrameGen.Mode.OFF, FrameGen.mode(context, "2215430"))
+        assertEquals(expected, FrameGen.mode(context, "other"))
+        FrameGen.clearGame(context, "2215430")
+        assertEquals(expected, FrameGen.mode(context, "2215430"))
+    }
+
     @Test fun zeroFgModeRoundTrips() {
         FrameGen.set(context, FrameGen.Mode(FrameGen.ENGINE_ZEROFG, 3))
         assertEquals(FrameGen.Mode(FrameGen.ENGINE_ZEROFG, 3), FrameGen.mode(context))
@@ -50,6 +62,29 @@ class FrameGenTest {
         context.getSharedPreferences("frame_gen", Context.MODE_PRIVATE).edit()
             .putString("engine", FrameGen.ENGINE_DDFG).putInt("multiplier", 4).putInt("target", 60).commit()
         assertEquals(FrameGen.Mode(FrameGen.ENGINE_DDFG, 4), FrameGen.mode(context))
+    }
+
+    @Test fun lsfgFlowScaleDefaultsToEightyPercent() {
+        assertEquals(80, FrameGen.lsfgFlowPercent(context))
+    }
+
+    @Test fun lsfgFlowScaleIsKeptAcrossModeChanges() {
+        FrameGen.setLsfgFlowPercent(context, 100)
+        FrameGen.set(context, FrameGen.Mode(FrameGen.ENGINE_LSFG, 2))
+        assertEquals(100, FrameGen.lsfgFlowPercent(context))
+    }
+
+    @Test fun lsfgFlowScaleStaysGlobalAcrossGameProfiles() {
+        FrameGen.setLsfgFlowPercent(context, 60)
+        FrameGen.setForGame(context, "42", FrameGen.Mode(FrameGen.ENGINE_LSFG, 3))
+        FrameGen.clearGlobal(context)
+        assertEquals(60, FrameGen.lsfgFlowPercent(context))
+        assertEquals(FrameGen.Mode(FrameGen.ENGINE_LSFG, 3), FrameGen.mode(context, "42"))
+    }
+
+    @Test fun anUnknownLsfgFlowScaleFallsBackToTheDefault() {
+        context.getSharedPreferences("frame_gen", Context.MODE_PRIVATE).edit().putInt("lsfg_flow", 37).commit()
+        assertEquals(80, FrameGen.lsfgFlowPercent(context))
     }
 
     @Test fun aSavedWinFgChoiceBecomesDdFg() {
@@ -107,6 +142,40 @@ class FrameGenTest {
     @Test fun switchingFrameGenerationOffKeepsTheNpuChoice() {
         FrameGen.set(context, FrameGen.Mode.OFF.copy(multiplier = 3, npu = true))
         assertEquals(FrameGen.Mode(FrameGen.ENGINE_OFF, 3, npu = true), FrameGen.mode(context))
+    }
+
+    @Test fun hudHoldIsOffUntilPicked() {
+        FrameGen.set(context, FrameGen.Mode(FrameGen.ENGINE_LSFG, 3, npu = true))
+        assertFalse(FrameGen.mode(context).npuHudHold)
+    }
+
+    @Test fun hudHoldRoundTripsGloballyAndPerGameAndClearsCleanly() {
+        val global = FrameGen.Mode(FrameGen.ENGINE_LSFG, target = 90, npu = true, npuHudHold = true)
+        val game = FrameGen.Mode(FrameGen.ENGINE_LSFG, 2, npu = true, npuHudHold = false)
+
+        FrameGen.set(context, global)
+        FrameGen.setForGame(context, "12345", game)
+
+        assertEquals(global, FrameGen.mode(context))
+        assertEquals(game, FrameGen.mode(context, "12345"))
+
+        FrameGen.setForGame(context, "12345", game.copy(npuHudHold = true))
+        FrameGen.set(context, global.copy(npuHudHold = false))
+
+        assertTrue(FrameGen.mode(context, "12345").npuHudHold)
+        assertFalse(FrameGen.mode(context).npuHudHold)
+
+        FrameGen.clearGame(context, "12345")
+        FrameGen.set(context, global)
+        assertEquals(global, FrameGen.mode(context, "12345"))
+
+        FrameGen.clearGlobal(context)
+        assertEquals(FrameGen.Mode.OFF, FrameGen.mode(context))
+    }
+
+    @Test fun switchingFrameGenerationOrNpuOffKeepsHudHoldPreference() {
+        FrameGen.set(context, FrameGen.Mode.OFF.copy(multiplier = 3, npu = false, npuHudHold = true))
+        assertEquals(FrameGen.Mode(FrameGen.ENGINE_OFF, 3, npu = false, npuHudHold = true), FrameGen.mode(context))
     }
 
 }

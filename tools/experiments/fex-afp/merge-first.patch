@@ -1,0 +1,71 @@
+--- a/FEXCore/Source/Interface/Core/JIT/VectorOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/VectorOps.cpp
+@@ -193,7 +193,7 @@
+     const auto Vector1 = GetVReg(Op->Vector1);                                                                                \
+     const auto Vector2 = GetVReg(Op->Vector2);                                                                                \
+                                                                                                                               \
+-    VFScalarOperation(IROp->Size, ElementSize, Op->ZeroUpperBits, ScalarEmit, Dst, Vector1, Vector2);                         \
++    VFScalarOperation(IROp->Size, ElementSize, Op->ZeroUpperBits, ScalarEmit, Dst, Vector1, Vector2, true);                   \
+   }
+ 
+ #define DEF_FMAOP_SCALAR_INSERT(FEXOp, ARMOp)                                                                                \
+@@ -294,7 +294,7 @@
+ // The result is stored into the destination. The untouched bits of the destination come from Vector1, unless it's a 256 vector
+ // and ZeroUpperBits is true, in which case the upper bits are zero.
+ void Arm64JITCore::VFScalarOperation(IR::OpSize OpSize, IR::OpSize ElementSize, bool ZeroUpperBits, ScalarBinaryOpCaller ScalarEmit,
+-                                     ARMEmitter::VRegister Dst, ARMEmitter::VRegister Vector1, ARMEmitter::VRegister Vector2) {
++                                     ARMEmitter::VRegister Dst, ARMEmitter::VRegister Vector1, ARMEmitter::VRegister Vector2, bool MergeFirst) {
+   const auto Is256Bit = OpSize == IR::OpSize::i256Bit;
+   LOGMAN_THROW_A_FMT(!Is256Bit || HostSupportsSVE256, "Need SVE256 support in order to use {} with 256-bit operation", __func__);
+   LOGMAN_THROW_A_FMT(Is256Bit || !ZeroUpperBits, "128-bit operation doesn't support ZeroUpperBits in {}", __func__);
+@@ -306,6 +306,12 @@
+   const auto SubRegSize = ARMEmitter::ToVectorSizePair(ElementSize == IR::OpSize::i16Bit ? ARMEmitter::SubRegSize::i16Bit :
+                                                        ElementSize == IR::OpSize::i32Bit ? ARMEmitter::SubRegSize::i32Bit :
+                                                                                            ARMEmitter::SubRegSize::i64Bit);
++
++  // With AFP.NEP these binary operations copy bits 127:ElementSize from the first source.
++  if (MergeFirst && HostSupportsAFP && OpSize == IR::OpSize::i128Bit && Dst == Vector2 && Dst != Vector1) {
++    ScalarEmit(Dst, Vector1, Vector2);
++    return;
++  }
+ 
+   constexpr auto Predicate = ARMEmitter::PReg::p0;
+ 
+@@ -463,7 +469,7 @@
+   const auto Vector1 = GetVReg(Op->Vector1);
+   const auto Vector2 = GetVReg(Op->Vector2);
+ 
+-  VFScalarOperation(IROp->Size, ElementSize, Op->ZeroUpperBits, ScalarEmit, Dst, Vector1, Vector2);
++  VFScalarOperation(IROp->Size, ElementSize, Op->ZeroUpperBits, ScalarEmit, Dst, Vector1, Vector2, true);
+ }
+ 
+ DEF_OP(VFMaxScalarInsert) {
+@@ -489,7 +495,7 @@
+   const auto Vector1 = GetVReg(Op->Vector1);
+   const auto Vector2 = GetVReg(Op->Vector2);
+ 
+-  VFScalarOperation(IROp->Size, ElementSize, Op->ZeroUpperBits, ScalarEmit, Dst, Vector1, Vector2);
++  VFScalarOperation(IROp->Size, ElementSize, Op->ZeroUpperBits, ScalarEmit, Dst, Vector1, Vector2, true);
+ }
+ 
+ DEF_OP(VFSqrtScalarInsert) {
+@@ -921,7 +927,7 @@
+   const auto Vector1 = GetVReg(Op->Vector1);
+   const auto Vector2 = GetVReg(Op->Vector2);
+ 
+-  VFScalarOperation(IROp->Size, ElementSize, Op->ZeroUpperBits, Funcs[FEXCore::ToUnderlying(Op->Op)], Dst, Vector1, Vector2);
++  VFScalarOperation(IROp->Size, ElementSize, Op->ZeroUpperBits, Funcs[FEXCore::ToUnderlying(Op->Op)], Dst, Vector1, Vector2, false);
+ }
+ 
+ DEF_OP(VectorImm) {
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -637,7 +637,7 @@
+                             ARMEmitter::VRegister Addend);
+   using ScalarBinaryOpCaller = std::function<void(ARMEmitter::VRegister Dst, ARMEmitter::VRegister Src1, ARMEmitter::VRegister Src2)>;
+   void VFScalarOperation(IR::OpSize OpSize, IR::OpSize ElementSize, bool ZeroUpperBits, ScalarBinaryOpCaller ScalarEmit,
+-                         ARMEmitter::VRegister Dst, ARMEmitter::VRegister Vector1, ARMEmitter::VRegister Vector2);
++                         ARMEmitter::VRegister Dst, ARMEmitter::VRegister Vector1, ARMEmitter::VRegister Vector2, bool MergeFirst);
+   using ScalarUnaryOpCaller = std::function<void(ARMEmitter::VRegister Dst, std::variant<ARMEmitter::VRegister, ARMEmitter::Register> SrcVar)>;
+   void VFScalarUnaryOperation(IR::OpSize OpSize, IR::OpSize ElementSize, bool ZeroUpperBits, ScalarUnaryOpCaller ScalarEmit,
+                               ARMEmitter::VRegister Dst, ARMEmitter::VRegister Vector1,

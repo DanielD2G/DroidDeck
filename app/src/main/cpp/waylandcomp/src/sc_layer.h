@@ -14,6 +14,7 @@ struct droiddeck_color;
 struct vkp_hdr_frame;
 
 enum sc_layer_id { SC_LAYER_GAME = 0, SC_LAYER_OVERLAY = 1, SC_LAYER_COUNT = 2 };
+enum sc_overlay_result { SC_OVERLAY_FAILED = -1, SC_OVERLAY_NONE, SC_OVERLAY_SHOWN, SC_OVERLAY_DROPPED };
 
 int sc_layer_available(void);
 #define SC_LAYER_AHB_USAGE_VENDOR_UBWC (1ULL << 28)
@@ -26,9 +27,9 @@ void sc_layer_hdr_symbols(char *out, size_t size);
 
 
 int sc_layer_present(struct vkp_image *src, int scene_w, int scene_h, const struct vkp_draw *draw,
-                     const struct droiddeck_color *color, const struct vkp_draw *over, int *over_shown);
+                     const struct droiddeck_color *color, const struct vkp_draw *over, int *over_shown, int predict);
 
-int sc_layer_present_pass(const struct vkp_draw *draws, int n, int scene_w, int scene_h);
+int sc_layer_present_pass(const struct vkp_draw *draws, int n, int scene_w, int scene_h, int predict);
 int sc_layer_present_generated(const struct vkp_draw *draws, int n_draws, const struct vkp_hdr_frame *hf,
                                int scene_w, int scene_h, int composed, const struct droiddeck_color *color);
 
@@ -36,7 +37,7 @@ int sc_layer_present_hdr_scene(const struct vkp_draw *draws, int n, const struct
                                int scene_w, int scene_h, const struct droiddeck_color *color);
 
 int sc_layer_present_ahb(AHardwareBuffer *ahb, int w, int h, int acquire_fd, void *token,
-                         int scene_w, int scene_h, const struct vkp_draw *draw, const struct droiddeck_color *color, uint32_t ahb_format);
+                         int scene_w, int scene_h, const struct vkp_draw *draw, const struct droiddeck_color *color, uint32_t ahb_format, int predict);
 
 void sc_layer_set_frame_rate(float fps);
 
@@ -53,6 +54,10 @@ void sc_layer_queue_pump(int make_room);
 int sc_layer_queue_fd(void);
 
 void sc_layer_hide(void);
+int sc_layer_prepare_fifo(void);
+void sc_layer_begin_scene(void);
+int sc_layer_needs_backdrop(void);
+int sc_layer_scene_queued(void);
 int sc_layer_base_black(int width, int height);
 void sc_layer_hide_base(void);
 void sc_layer_hide_overlay(void);

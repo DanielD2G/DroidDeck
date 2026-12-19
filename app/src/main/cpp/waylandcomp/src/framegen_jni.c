@@ -1,5 +1,11 @@
 #include <jni.h>
 #include "framegen_bridge.h"
+#include "snapdragon_fg.h"
+
+JNIEXPORT jboolean JNICALL
+Java_com_droiddeck_launcher_wayland_WaylandCompositor_nativeSnapdragonSupported(JNIEnv *env, jclass clazz) {
+    return snapdragon_supported() ? JNI_TRUE : JNI_FALSE;
+}
 
 JNIEXPORT void JNICALL
 Java_com_droiddeck_launcher_wayland_WaylandCompositor_nativeSetFrameGenEngine(JNIEnv *env, jclass clazz, jint kind) {
@@ -42,6 +48,13 @@ Java_com_droiddeck_launcher_wayland_WaylandCompositor_nativeSetLsfgNpu(JNIEnv *e
     vkp_framegen_set_lsfg_npu(on && dsp && params, dsp, params);
     if (dsp) (*env)->ReleaseStringUTFChars(env, dspDir, dsp);
     if (params) (*env)->ReleaseStringUTFChars(env, paramsDir, params);
+}
+
+JNIEXPORT void JNICALL
+Java_com_droiddeck_launcher_wayland_WaylandCompositor_nativeSetLsfgNpuHudHold(JNIEnv *env, jclass clazz,
+                                                                               jboolean on) {
+    (void)env; (void)clazz;
+    vkp_framegen_set_lsfg_npu_hud_hold(on ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL

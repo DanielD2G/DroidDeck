@@ -1,0 +1,69 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -546,6 +546,13 @@
+    struct tu_draw_state desc_sets;
+    struct tu_draw_state load_state;
+    struct tu_draw_state compute_load_state;
++
++   struct {
++      const uint32_t *end;
++      const struct tu_shader *shader;
++      uint32_t entries;
++      uint32_t groups[3];
++   } direct_grid;
+    struct tu_draw_state prim_order_gmem;
+
+    struct tu_draw_state vs_params;
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -10595,6 +10595,17 @@
+    struct tu_cs *cs = &cmd->cs;
+    struct tu_shader *shader = cmd->state.shaders[MESA_SHADER_COMPUTE];
+
++   /* A secondary IB can change registers without moving the current write
++    * pointer. Compare both positions before emitting any dispatch state.
++    */
++   auto &grid = cmd->state.direct_grid;
++   const bool direct = CHIP == A8XX && !info->indirect && !info->unaligned &&
++                       !cmd->device->dbg_renderpass_stomp_cs &&
++                       !cmd->state.compute_program_stale && !cs->cond_stack_depth;
++   const bool reuse_grid = direct && grid.end == cs->cur &&
++                           grid.entries == cs->entry_count && grid.shader == shader &&
++                           !memcmp(grid.groups, info->blocks, sizeof(grid.groups));
++
+    bool emit_instrlen_workaround =
+       shader->variant->instrlen >
+       cmd->device->physical_device->info->props.instr_cache_size;
+@@ -10659,7 +10670,7 @@
+    const uint16_t *local_size = shader->variant->local_size;
+    const uint32_t *num_groups = info->blocks;
+
+-   if (CHIP >= A7XX) {
++   if (CHIP >= A7XX && !reuse_grid) {
+       bool num_groups_known = !info->indirect && !info->unaligned;
+       tu_cs_emit_regs(cs, tu_cs_wge_cntl<CHIP>(cmd->device, shader->variant, num_groups_known ? num_groups : NULL));
+    }
+@@ -10781,7 +10792,7 @@
+                                                       .localsizey = last_local_size[1] - 1,
+                                                       .localsizez = last_local_size[2] - 1));
+       }
+-   } else {
++   } else if (!reuse_grid) {
+       tu_cs_emit_regs(cs,
+                       SP_CS_NDRANGE_0(CHIP, .kerneldim = 3,
+                                               .localsizex = local_size[0] - 1,
+@@ -10865,6 +10876,14 @@
+       tu_emit_event_write<CHIP>(cmd, cs, FD_LABEL);
+    }
+
++   if (CHIP == A8XX) {
++      grid.end = direct ? cs->cur : NULL;
++      if (direct && !reuse_grid) {
++         grid.shader = shader;
++         grid.entries = cs->entry_count;
++         memcpy(grid.groups, info->blocks, sizeof(grid.groups));
++      }
++   }
+    cmd->state.total_dispatches++;
+ }
+

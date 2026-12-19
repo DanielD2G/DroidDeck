@@ -104,6 +104,18 @@ class AgentSecurityTest {
         assertTrue(call(provider, "state").getBoolean("ok"))
     }
 
+    @Test fun adpfNeedsBothLabBuildAndAgentAccess() {
+        val provider = Robolectric.buildContentProvider(AgentBridgeProvider::class.java).create().get()
+        val status = JSONObject().put("action", "status")
+        val lab = com.droiddeck.launcher.BuildConfig.LAB_ADPF
+        val denied = call(provider, "lab-adpf", status).getJSONObject("error")
+        assertEquals(if (lab) "AGENT_COMMANDS_DISABLED" else "LAB_DISABLED", denied.getString("code"))
+        AgentAccess.setCommandsEnabled(context, true)
+        val result = call(provider, "lab-adpf", status)
+        if (lab) assertEquals("off", result.getString("state"))
+        else assertEquals("LAB_DISABLED", result.getJSONObject("error").getString("code"))
+    }
+
     @Test fun providerChecksCallerPermissionBeforeDecoding() {
         val provider = Robolectric.buildContentProvider(AgentBridgeProvider::class.java).create().get()
         ShadowBinder.setCallingUid(Process.myUid() + 10001)

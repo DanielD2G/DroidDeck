@@ -5,8 +5,10 @@ internal class AxisPacing(private val intervalMs: Long) {
     private var written = false
     private var heldUntil = NOT_HELD
 
-    fun dueAt(now: Long, axesOnly: Boolean): Long =
-        if (axesOnly && written && now - lastWriteAt < intervalMs) lastWriteAt + intervalMs else now
+    fun dueAt(now: Long, axesOnly: Boolean, lowLatency: Boolean = false): Long {
+        val interval = if (lowLatency) 1L else intervalMs
+        return if (axesOnly && written && now - lastWriteAt < interval) lastWriteAt + interval else now
+    }
 
     fun wrote(at: Long) {
         lastWriteAt = at
@@ -14,7 +16,7 @@ internal class AxisPacing(private val intervalMs: Long) {
     }
 
     fun hold(due: Long): Boolean {
-        if (heldUntil != NOT_HELD) return false
+        if (heldUntil != NOT_HELD && due >= heldUntil) return false
         heldUntil = due
         return true
     }

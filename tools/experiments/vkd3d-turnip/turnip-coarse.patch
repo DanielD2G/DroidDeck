@@ -1,0 +1,165 @@
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -75,6 +75,7 @@
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
++   TU_DEBUG_COARSE_DEPTH             = BITFIELD64_BIT(39),
+ };
+ 
+ struct tu_env {
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,7 @@
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
++   { "coarse_depth", TU_DEBUG_COARSE_DEPTH },
+    { NULL, 0 }
+ };
+ 
+@@ -73,7 +74,7 @@
+    TU_DEBUG_RAST_ORDER | TU_DEBUG_UNALIGNED_STORE |
+    TU_DEBUG_LOG_SKIP_GMEM_OPS | TU_DEBUG_3D_LOAD | TU_DEBUG_FDM |
+    TU_DEBUG_NO_CONCURRENT_RESOLVES | TU_DEBUG_NO_CONCURRENT_UNRESOLVES |
+-   TU_DEBUG_NO_BIN_MERGING;
++   TU_DEBUG_NO_BIN_MERGING | TU_DEBUG_COARSE_DEPTH;
+ 
+ os_file_notifier_t tu_debug_notifier;
+ struct tu_env tu_env;
+@@ -111,7 +112,9 @@
+          mesa_logd("TU_DEBUG_FILE:   None");
+    }
+ 
+-   tu_env.debug.store(runtime_flags | tu_env.start_debug, std::memory_order_release);
++   const uint64_t previous = tu_env.debug.exchange(runtime_flags | tu_env.start_debug, std::memory_order_acq_rel);
++   if ((previous ^ (runtime_flags | tu_env.start_debug)) & TU_DEBUG_COARSE_DEPTH)
++      mesa_logi("Turnip coarse_depth %s", (runtime_flags | tu_env.start_debug) & TU_DEBUG_COARSE_DEPTH ? "enabled" : "disabled");
+ 
+    if (unlikely(dir_deleted))
+       mesa_logw(
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -620,6 +620,7 @@
+    bool msaa_disable;
+    tu_lrz_blend_status lrz_blend_status;
+    bool disable_fs;
++   bool coarse_depth;
+    bool stencil_front_write;
+    bool stencil_back_write;
+    bool stencil_written_on_depth_fail;
+--- a/src/freedreno/vulkan/tu_shader.h
++++ b/src/freedreno/vulkan/tu_shader.h
+@@ -107,6 +107,7 @@
+          bool has_fdm;
+ 
+          uint16_t dynamic_input_attachments_used;
++         bool reads_subpass_input;
+ 
+          struct {
+             uint32_t status;
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -1179,6 +1179,7 @@
+ 
+    if (tex->sampler_dim == GLSL_SAMPLER_DIM_SUBPASS ||
+        tex->sampler_dim == GLSL_SAMPLER_DIM_SUBPASS_MS) {
++      shader->fs.reads_subpass_input = true;
+       if (lower_input_attachment(b, tex, shader, layout,
+                                  read_only_input_attachments,
+                                  dynamic_renderpass))
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -4174,6 +4174,16 @@
+ #undef DRAW_STATE_COND
+ #undef EMIT_STATE
+ 
++   if (CHIP == A8XX &&
++       builder->device->vk.enabled_features.pipelineFragmentShadingRate) {
++      BITSET_SET(keep, MESA_VK_DYNAMIC_CB_LOGIC_OP_ENABLE);
++      BITSET_SET(keep, MESA_VK_DYNAMIC_CB_ATTACHMENT_COUNT);
++      BITSET_SET(keep, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES);
++      BITSET_SET(keep, MESA_VK_DYNAMIC_CB_BLEND_ENABLES);
++      BITSET_SET(keep, MESA_VK_DYNAMIC_CB_WRITE_MASKS);
++      BITSET_SET(keep, MESA_VK_DYNAMIC_MS_ALPHA_TO_COVERAGE_ENABLE);
++   }
++
+    /* LRZ always needs depth/stencil state at draw time */
+    BITSET_SET(keep, MESA_VK_DYNAMIC_DS_DEPTH_TEST_ENABLE);
+    BITSET_SET(keep, MESA_VK_DYNAMIC_DS_DEPTH_WRITE_ENABLE);
+@@ -4246,6 +4256,46 @@
+    BITSET_DECLARE(temp, MESA_VK_DYNAMIC_GRAPHICS_STATE_ENUM_MAX);
+    BITSET_AND(temp, state, dynamic_state->dirty);
+    return !BITSET_IS_EMPTY(temp);
++}
++
++static bool
++tu_can_coarsen_depth_pass(const tu_cmd_buffer *cmd)
++{
++   const auto &state = cmd->state;
++   const auto *subpass = state.subpass;
++   const auto &dyn = cmd->vk.dynamic_graphics_state;
++   const auto &rate = dyn.fsr;
++   const auto *fs = state.shaders[MESA_SHADER_FRAGMENT];
++
++   if (!subpass || !fs || !fs->variant || state.has_fdm ||
++       subpass->depth_stencil_attachment.attachment == VK_ATTACHMENT_UNUSED ||
++       !subpass->color_count || subpass->samples != VK_SAMPLE_COUNT_1_BIT ||
++       (subpass->input_count && subpass != &cmd->dynamic_subpasses[0]) ||
++       fs->fs.reads_subpass_input || subpass->feedback_loop_color ||
++       subpass->feedback_loop_ds || subpass->raster_order_attachment_access ||
++       subpass->fsr_attachment != VK_ATTACHMENT_UNUSED ||
++       state.program->writes_shading_rate || state.program->reads_shading_rate ||
++       rate.fragment_size.width != 1 || rate.fragment_size.height != 1 ||
++       rate.combiner_ops[0] != VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR ||
++       rate.combiner_ops[1] != VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR)
++      return false;
++
++   const auto *v = fs->variant;
++   if (v->empty || v->sample_shading || v->reads_smask || v->fb_read ||
++       !v->has_no_ds_effects || !v->has_no_side_effects ||
++       dyn.ms.alpha_to_coverage_enable || dyn.cb.logic_op_enable)
++      return false;
++
++   bool writes_color = false;
++   for (unsigned i = 0; i < dyn.cb.attachment_count; i++) {
++      const auto &att = dyn.cb.attachments[i];
++      if (!(dyn.cb.color_write_enables & (1u << i)) || !att.write_mask)
++         continue;
++      if (att.blend_enable)
++         return false;
++      writes_color = true;
++   }
++   return writes_color;
+ }
+ 
+ template <chip CHIP>
+@@ -4370,10 +4420,26 @@
+               &cmd->vk.dynamic_graphics_state.cb);
+ 
+    if (cmd->device->physical_device->info->props.has_attachment_shading_rate) {
++      const bool coarse = CHIP == A8XX && TU_DEBUG(COARSE_DEPTH) &&
++         cmd->device->vk.enabled_features.pipelineFragmentShadingRate;
++      const bool changed = coarse != cmd->state.coarse_depth;
++      cmd->state.coarse_depth = coarse;
++      const auto *rate = &cmd->vk.dynamic_graphics_state.fsr;
++      vk_fragment_shading_rate_state override_rate;
++      if (coarse && !(cmd->state.pipeline_draw_states &
++                      (1u << TU_DYNAMIC_STATE_A7XX_FRAGMENT_SHADING_RATE)) &&
++          tu_can_coarsen_depth_pass(cmd)) {
++         override_rate = *rate;
++         override_rate.fragment_size = {2, 2};
++         rate = &override_rate;
++         mesa_logi_once("Turnip coarse_depth applied to dynamic fragment rate");
++      }
+       DRAW_STATE_COND(fragment_shading_rate,
+                TU_DYNAMIC_STATE_A7XX_FRAGMENT_SHADING_RATE,
+-               cmd->state.dirty & (TU_CMD_DIRTY_SUBPASS | TU_CMD_DIRTY_SHADING_RATE),
+-               &cmd->vk.dynamic_graphics_state.fsr,
++               changed || (coarse && (EMIT_STATE(blend) ||
++                  (cmd->state.dirty & TU_CMD_DIRTY_FS))) ||
++                  (cmd->state.dirty & (TU_CMD_DIRTY_SUBPASS | TU_CMD_DIRTY_SHADING_RATE)),
++               rate,
+                cmd->state.subpass->fsr_attachment != VK_ATTACHMENT_UNUSED,
+                cmd->state.program->writes_shading_rate,
+                cmd->state.program->reads_shading_rate);

@@ -1,0 +1,22 @@
+#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly restrict buffer Params { uint data[]; } p;
+layout(set=0,binding=1,std430) writeonly restrict buffer Output { uint data[]; } o;
+void main(){
+    uint x = gl_GlobalInvocationID.x;
+#ifdef CONDITIONAL
+    uint n = x;
+#else
+    uint n = p.data[0] + x;
+#endif
+    if ((n & 4u) != 0u) {
+#ifdef VARYING
+        uint a = n;
+#else
+        uint a = 9u;
+#endif
+        for (uint i=0u; i < (x & 15u); ++i)
+           n = (n * p.data[a] + p.data[a+4]) ^ p.data[a+8];
+    }
+    o.data[x] = n;
+}

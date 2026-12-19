@@ -1,0 +1,18 @@
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -649,7 +649,14 @@
+         if (VKD3D_CONFIG_FLAG_IS_SET(BREADCRUMBS) || VKD3D_CONFIG_FLAG_IS_SET(FAULT))
+             timeout = 5000000000ull;
+ 
+-        vr = VK_CALL(vkWaitSemaphores(device->vk_device, &wait_info, timeout));
++        /* An allocator release and the following Signal can await the same submission. */
++        if (timeout == UINT64_MAX && device->device_info.vulkan_1_2_properties.driverID == VK_DRIVER_ID_MESA_TURNIP &&
++                fence->fence_info.vk_semaphore == queue->vkd3d_queue->submission_timeline &&
++                fence->fence_info.vk_semaphore_value && fence->fence_info.vk_semaphore_value <=
++                vkd3d_atomic_uint64_load_explicit(&queue->vkd3d_queue->cpu_observed_timeline_value, vkd3d_memory_order_acquire))
++            vr = VK_SUCCESS;
++        else
++            vr = VK_CALL(vkWaitSemaphores(device->vk_device, &wait_info, timeout));
+ 
+         if (vr == VK_SUCCESS && fence->fence_info.vk_semaphore == queue->vkd3d_queue->submission_timeline)
+             vkd3d_queue_update_observed_cpu_timeline(queue->vkd3d_queue, fence->fence_info.vk_semaphore_value);

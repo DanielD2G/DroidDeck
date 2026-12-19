@@ -1,0 +1,133 @@
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -1795,6 +1795,23 @@
+ 
+    progress |= OPT(s, nir_opt_uub, &optimize_options.opt_uub_options);
+ 
++   if (so->compare_selects) {
++      const nir_opt_peephole_select_options selects = {
++         .limit = 256,
++         .expensive_alu_ok = true,
++      };
++      /* Run before SSBO lowering, while GCM still recognizes uniform bindings. */
++      progress |= OPT(s, nir_opt_gcm, true);
++      for (unsigned i = 0; i < 4; i++) {
++         if (!OPT(s, nir_opt_peephole_select, &selects))
++            break;
++         progress = true;
++         OPT(s, nir_opt_copy_prop);
++         OPT(s, nir_opt_dce);
++         OPT(s, nir_opt_cse);
++      }
++   }
++
+    /* Cleanup code leftover from lowering passes before opt_preamble */
+    if (progress) {
+       ir3_optimize_loop(so->compiler, &optimize_options, s);
+--- a/src/freedreno/ir3/ir3_shader.c
++++ b/src/freedreno/ir3/ir3_shader.c
+@@ -639,6 +639,49 @@
+    return false;
+ }
+ 
++static void
++init_variant_inputs(struct ir3_shader *shader, struct ir3_shader_variant *v)
++{
++   if (ir3_shader_compute(v)) {
++      v->cs.force_linear_dispatch = shader->cs.force_linear_dispatch;
++      v->cs.round_robin_mode = shader->nir->info.occupancy_bounded_workgroup_fairness;
++
++      v->local_size[0] = shader->nir->info.workgroup_size[0];
++      v->local_size[1] = shader->nir->info.workgroup_size[1];
++      v->local_size[2] = shader->nir->info.workgroup_size[2];
++      v->local_size_variable = shader->nir->info.workgroup_size_variable;
++   }
++
++   struct ir3_const_state *const_state = ir3_const_state_mut(v);
++   const_state->num_app_ubos = MAX2(1, shader->nir->info.num_ubos);
++}
++
++static bool
++try_selects(const struct ir3_shader_variant *v)
++{
++   const struct ir3_info *i = &v->info;
++   /* Category zero also counts delays encoded on ALU instructions. */
++   return v->type == MESA_SHADER_COMPUTE && v->compiler->gen == 8 &&
++          !v->shader->nir->info.internal && !ir3_shader_override_path &&
++          !v->local_size_variable && v->local_size[1] > 1 &&
++          i->instrs_count >= 768 && i->nops_count * 4 >= i->instrs_count &&
++          i->instrs_per_cat[0] >= i->nops_count + 16 &&
++          !i->stp_count && !i->ldp_count;
++}
++
++static bool
++prefer_selects(const struct ir3_info *base, const struct ir3_info *alt)
++{
++   return alt->subgroup_size == base->subgroup_size &&
++          alt->max_waves >= base->max_waves &&
++          !alt->stp_count && !alt->ldp_count &&
++          alt->instrs_per_cat[5] <= base->instrs_per_cat[5] &&
++          alt->instrs_per_cat[6] <= base->instrs_per_cat[6] &&
++          alt->sstall + alt->systall <= base->sstall + base->systall &&
++          alt->nops_count <= base->nops_count &&
++          alt->instrs_count * 100ull <= base->instrs_count * 97ull;
++}
++
+ static struct ir3_shader_variant *
+ create_variant(struct ir3_shader *shader, const struct ir3_shader_key *key,
+                bool write_disasm, void *mem_ctx)
+@@ -675,24 +718,32 @@
+       shader->nir_finalized = true;
+    }
+ 
+-   if (ir3_shader_compute(v)) {
+-      v->cs.force_linear_dispatch = shader->cs.force_linear_dispatch;
+-      v->cs.round_robin_mode = shader->nir->info.occupancy_bounded_workgroup_fairness;
+-
+-      v->local_size[0] = shader->nir->info.workgroup_size[0];
+-      v->local_size[1] = shader->nir->info.workgroup_size[1];
+-      v->local_size[2] = shader->nir->info.workgroup_size[2];
+-      v->local_size_variable = shader->nir->info.workgroup_size_variable;
+-   }
+-
+-   struct ir3_const_state *const_state = ir3_const_state_mut(v);
+-   const_state->num_app_ubos = MAX2(1, shader->nir->info.num_ubos);
++   init_variant_inputs(shader, v);
+ 
+    if (!compile_variant(shader, v))
+       goto fail;
+ 
+    if (needs_binning_variant(v) && !compile_variant(shader, v->binning))
+       goto fail;
++
++   if (try_selects(v)) {
++      struct ir3_shader_variant *alt = alloc_variant(shader, key, NULL, mem_ctx);
++      if (alt) {
++         alt->compare_selects = true;
++         alt->disasm_info.write_disasm = write_disasm;
++         init_variant_inputs(shader, alt);
++         if (compile_variant(shader, alt) && prefer_selects(&v->info, &alt->info)) {
++            if (v->disasm_info.nir) {
++               ralloc_steal(alt, v->disasm_info.nir);
++               alt->disasm_info.nir = v->disasm_info.nir;
++            }
++            ralloc_free(v);
++            v = alt;
++         } else {
++            ralloc_free(alt);
++         }
++      }
++   }
+ 
+    ir3_disk_cache_store(shader, v);
+ 
+--- a/src/freedreno/ir3/ir3_shader.h
++++ b/src/freedreno/ir3/ir3_shader.h
+@@ -652,6 +652,7 @@
+     * which is pointed to by so->binning:
+     */
+    bool binning_pass;
++   bool compare_selects;
+    //	union {
+    struct ir3_shader_variant *binning;
+    struct ir3_shader_variant *nonbinning;

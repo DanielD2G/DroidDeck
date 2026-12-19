@@ -1,0 +1,11 @@
+{
+    "file_format_version": "1.2.0",
+    "layer": {
+        "name": "VK_LAYER_DD_calibration",
+        "type": "GLOBAL",
+        "library_path": "./probe.so",
+        "api_version": "1.3.0",
+        "implementation_version": "1",
+        "description": "DroidDeck private queue calibration"
+    }
+}

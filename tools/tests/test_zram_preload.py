@@ -270,7 +270,8 @@ int main(int argc, char **argv) {
   for (size_t i = 0; i < size; i++) data[i] = (unsigned char)(i * 7 + i / 4096);
   uint64_t before = sum(data, size);
   shared = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  memset(shared, 0, size);
+  // Make every page nonzero even if a writer never ran before the join.
+  memset(shared, 0x51, size);
   pthread_t t[2];
   for (uintptr_t i = 0; i < 2; i++) pthread_create(&t[i], NULL, writer, (void *)i);
   parked();
@@ -351,6 +352,8 @@ int main(int argc, char **argv) {
       size_t wide = 32UL << 20;
       char *thin = mmap(NULL, wide, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
       if (thin == MAP_FAILED) exit(7);
+      // Multi-size THP can populate the untouched pages between writes.
+      if (madvise(thin, wide, MADV_NOHUGEPAGE) && errno != EINVAL) exit(7);
       for (size_t i = 0; i < wide; i += 2 * page) thin[i] = 1;
       printf("sparse %ld\n", resident(thin, wide));
       for (int i = 0; i < 240; i++) trim('2', 512);

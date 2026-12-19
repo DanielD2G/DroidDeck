@@ -246,6 +246,31 @@ Positioning keeps the selected resolution, fit scale, aspect ratio and full surf
 
 The compositor publishes actual bounds for touch mapping and ignores touches starting outside the picture. The mapping harness covers top, bottom and center across tall, 16:9 and wide surfaces, including inverse input mapping and legacy half-screen mode compatibility.
 
+## 720p games under a native-size client
+
+Steam sessions default to the panel's own size, which keeps Steam's interface sharp but would give
+every game a native-size game screen (run 7). Steam's Settings › Display › Maximum Game Resolution
+is the default size for every game left at Default in its Properties. With no value saved, it reads
+`Native`. The client saves a choice per account in `userdata/<account>/config/localconfig.vdf`:
+
+```
+"Gamescope"
+{
+	"GameResolutionGlobal"		"1280x720"
+}
+```
+
+Before the client starts, `droiddeck-steam-ui-scale` seeds this once for the signed-in account
+(`MostRecent` in `loginusers.vdf`): 720 lines in the session's shape, never narrower than 16:9
+(1280x720 on 1920x1080, 1600x720 on 2400x1080). A marker beside the file
+(`droiddeck-game-resolution-initialized`) keeps any later choice, in Settings or per game. It waits,
+without a marker, while the session is 720 lines or shorter, portrait, or the account has no
+`localconfig.vdf` yet.
+
+Duo check, 2026-12-16 (1920x1080 session): with the block written before start, the client read
+`gamescope_game_resolution_global` as `1280x720`. Sonic Mania, left at Default, ran on a 1280x720
+games Xwayland while the client's stayed at 1920x1080. Without the block it read `Native`.
+
 ## Upscaler input resolution with a native-size session
 
 A low-resolution game buffer can have a native-resolution Wayland viewport destination. For
@@ -284,3 +309,14 @@ This cannot recover a lower internal render resolution from an already-native ba
 Steam's per-game Properties -> Game Resolution can instead provide a lower-resolution virtual
 display. Changing the whole session's resolution through Steam's Display settings is separate:
 the nested Wayland backend does not expose physical output modes there.
+
+## Limiting the Steam client on a high-resolution panel
+
+For a single handheld Steam session, run `tools/droiddeckctl env set DD_STEAM_MAX_HEIGHT=720`
+before starting Steam. The client renders a smaller interface, which can look softer. The output
+size and Steam's per-game resolution choices stay unchanged. Check the two window sizes with
+`tools/droiddeckctl focus` after launching a game.
+
+The session sets `GAMESCOPE_STEAM_MAX_HEIGHT` on the client's root window before Steam starts.
+It keeps an existing value. The option accepts a decimal height from 720 to one less than the
+session height. Leaving it unset preserves the original behavior. Desktop sessions ignore it.

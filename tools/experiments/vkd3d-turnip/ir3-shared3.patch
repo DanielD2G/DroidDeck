@@ -1,0 +1,183 @@
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -754,6 +754,158 @@
+ }
+
+ static bool
++shared_triple_deref(nir_deref_instr *d)
++{
++   bool root = d->deref_type == nir_deref_type_var;
++   if (!root && d->deref_type != nir_deref_type_array)
++      return false;
++   nir_foreach_use_including_if (use, &d->def) {
++      if (nir_src_is_if(use))
++         return false;
++      nir_instr *instr = nir_src_use_instr(use);
++      if (root) {
++         if (instr->type != nir_instr_type_deref)
++            return false;
++         nir_deref_instr *child = nir_instr_as_deref(instr);
++         if (child->deref_type != nir_deref_type_array || use != &child->parent)
++            return false;
++      } else {
++         if (instr->type != nir_instr_type_intrinsic)
++            return false;
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         if ((intr->intrinsic != nir_intrinsic_load_deref &&
++              intr->intrinsic != nir_intrinsic_store_deref) ||
++             use != &intr->src[0] || nir_intrinsic_access(intr))
++            return false;
++      }
++   }
++   return true;
++}
++
++static unsigned
++shared_triple_index(nir_variable **vars, unsigned count, nir_deref_instr *d)
++{
++   nir_variable *var = nir_deref_instr_get_variable(d);
++   for (unsigned i = 0; i < count; i++) {
++      if (vars[i] == var)
++         return i;
++   }
++   return count;
++}
++
++static bool
++shared_triples_match(nir_function_impl *impl, nir_variable **vars, unsigned count)
++{
++   unsigned seen = 0;
++   nir_foreach_block (block, impl) {
++      unsigned mask = 0, group = 0;
++      nir_def *index = NULL;
++      bool store = false;
++      nir_foreach_instr (instr, block) {
++         if (instr->type == nir_instr_type_deref) {
++            nir_deref_instr *d = nir_instr_as_deref(instr);
++            if (nir_deref_mode_may_be(d, nir_var_mem_shared) &&
++                (!nir_deref_mode_must_be(d, nir_var_mem_shared) || !shared_triple_deref(d)))
++               return false;
++            continue;
++         }
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         if ((intr->intrinsic != nir_intrinsic_load_deref &&
++              intr->intrinsic != nir_intrinsic_store_deref) ||
++             !nir_deref_mode_may_be(nir_src_as_deref(intr->src[0]), nir_var_mem_shared)) {
++            if (mask)
++               return false;
++            continue;
++         }
++         nir_deref_instr *d = nir_src_as_deref(intr->src[0]);
++         unsigned k = shared_triple_index(vars, count, d);
++         if (k == count || d->deref_type != nir_deref_type_array ||
++             nir_deref_instr_parent(d)->deref_type != nir_deref_type_var)
++            return false;
++         if (!mask) {
++            group = k / 3;
++            index = d->arr.index.ssa;
++            store = intr->intrinsic == nir_intrinsic_store_deref;
++         }
++         if (k / 3 != group || index != d->arr.index.ssa ||
++             store != (intr->intrinsic == nir_intrinsic_store_deref) ||
++             (mask & BITFIELD_BIT(k % 3)))
++            return false;
++         seen |= BITFIELD_BIT(k);
++         mask |= BITFIELD_BIT(k % 3);
++         if (mask == 7)
++            mask = 0;
++      }
++      if (mask)
++         return false;
++   }
++   return seen == BITFIELD_MASK(count);
++}
++
++bool
++ir3_interleave_shared(nir_shader *s)
++{
++   if (s->info.stage != MESA_SHADER_COMPUTE || s->info.internal ||
++       s->info.shared_memory_explicit_layout || s->info.zero_initialize_shared_memory)
++      return false;
++
++   nir_variable *vars[12];
++   unsigned count = 0;
++   nir_foreach_variable_with_modes (var, s, nir_var_mem_shared) {
++      if (count == ARRAY_SIZE(vars) || !glsl_type_is_array(var->type) ||
++          !glsl_get_length(var->type) || glsl_get_explicit_stride(var->type) ||
++          glsl_get_array_element(var->type) != glsl_float_type() ||
++          var->data.access || var->constant_initializer ||
++          (count && var->type != vars[0]->type))
++         return false;
++      vars[count++] = var;
++   }
++   if (!count || count % 3)
++      return false;
++
++   nir_function_impl *impl = nir_shader_get_entrypoint(s);
++   nir_foreach_function_impl (other, s) {
++      if (other != impl)
++         return false;
++   }
++   if (!shared_triples_match(impl, vars, count))
++      return false;
++
++   /* Turnip packs shared vec3 elements at a 12-byte stride. Keep individual
++    * accesses in place so the memory vectorizer decides which ones can merge.
++    */
++   const struct glsl_type *type =
++      glsl_array_type(glsl_vec_type(3), glsl_get_length(vars[0]->type), 0);
++   nir_variable *packed[ARRAY_SIZE(vars) / 3];
++   for (unsigned k = 0; k < count / 3; k++)
++      packed[k] = nir_variable_create(s, nir_var_mem_shared, type, "shared_xyz");
++
++   nir_builder b = nir_builder_create(impl);
++   nir_foreach_block (block, impl) {
++      nir_foreach_instr_safe (instr, block) {
++         if (instr->type != nir_instr_type_deref)
++            continue;
++         nir_deref_instr *d = nir_instr_as_deref(instr);
++         if (d->deref_type != nir_deref_type_array ||
++             !nir_deref_mode_must_be(d, nir_var_mem_shared))
++            continue;
++         unsigned k = shared_triple_index(vars, count, d);
++         assert(k < count);
++         b.cursor = nir_before_instr(instr);
++         nir_deref_instr *element =
++            nir_build_deref_array(&b, nir_build_deref_var(&b, packed[k / 3]), d->arr.index.ssa);
++         nir_def_replace(&d->def, &nir_build_deref_array_imm(&b, element, k % 3)->def);
++      }
++   }
++   nir_progress(true, impl, nir_metadata_control_flow);
++   nir_remove_dead_derefs(s);
++   nir_remove_dead_variables(s, nir_var_mem_shared, NULL);
++   return true;
++}
++
++static bool
+ ir3_nir_lower_cube_coord_cb(struct nir_builder *b, nir_tex_instr *tex,
+                             void *_data)
+ {
+--- a/src/freedreno/ir3/ir3_nir.h
++++ b/src/freedreno/ir3/ir3_nir.h
+@@ -63,6 +63,7 @@
+    const void *cb_data);
+
+ bool ir3_nir_opt_branch_and_or_not(nir_shader *nir);
++bool ir3_interleave_shared(nir_shader *s);
+ bool ir3_nir_opt_triops_bitwise(nir_shader *nir);
+
+ struct ir3_optimize_options {
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3742,6 +3742,9 @@
+    NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ubo | nir_var_mem_ssbo,
+             nir_address_format_vec2_index_32bit_offset);
+
++   if (nir->info.stage == MESA_SHADER_COMPUTE && dev->compiler->gen == 8)
++      NIR_PASS(_, nir, ir3_interleave_shared);
++
+    NIR_PASS(_, nir, nir_convert_address_format, nir_var_mem_global,
+             nir_address_format_64bit_global,
+             nir_address_format_64bit_global_32bit_offset);

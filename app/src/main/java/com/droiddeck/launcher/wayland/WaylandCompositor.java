@@ -52,6 +52,8 @@ public final class WaylandCompositor {
     private static volatile long frameIntervalNanos;
     private static volatile long gameFrames;
 
+    public static long lastGameFrameNs() { return lastFrameNanos; }
+
     public static long gameFrameCount() { return gameFrames; }
 
     public static long recentFrameIntervalMs() {
@@ -139,6 +141,10 @@ public final class WaylandCompositor {
         refreshTargetListener = l;
         long target = refreshTarget;
         if (l != null) l.onRefreshTarget((int) (target >> 32), (int) target);
+    }
+
+    public static int refreshTargetFrameRate() {
+        return (int) refreshTarget;
     }
 
     public static void clearRefreshTargetListener(RefreshTargetListener l) {
@@ -297,6 +303,9 @@ public final class WaylandCompositor {
 
     public static native void nativeVsync(long frameTimeNanos);
 
+    static native boolean nativeStartVsync();
+    static native void nativeStopVsync();
+
     public static native void nativeFrameTimeline(long presentNanos, long deadlineNanos, long periodNanos);
 
     public static native void nativeSetClockControl(String path);
@@ -423,6 +432,8 @@ public final class WaylandCompositor {
 
     public static native void nativeSetUpscaleSharpness(int sharpness);
 
+    public static native void nativeSetUpscaleFrameGenOrder(int order);
+
     public static native void nativeSetCas(boolean enabled, int sharpness);
 
     public static native void nativeSetHdr(boolean enabled);
@@ -462,7 +473,8 @@ public final class WaylandCompositor {
     public static final int SCENE_BUTTON = 3, SCENE_WHEEL = 4, SCENE_POINTER_DELTA = 6, SCENE_AXIS = 11, SCENE_AXIS_FINGER = 12;
     public static final int WHEEL_STEP_UNITS = 120, POINTER_DELTA_SCALE = 256;
 
-    public static final int FG_ENGINE_LSFG = 0, FG_ENGINE_DDFG = 1, FG_ENGINE_ZEROFG = 2;
+    public static final int FG_ENGINE_LSFG = 0, FG_ENGINE_DDFG = 1, FG_ENGINE_ZEROFG = 2, FG_ENGINE_SNAPDRAGON = 3;
+    public static native boolean nativeSnapdragonSupported();
 
     public static native void nativeSetFrameGenEngine(int kind);
 
@@ -473,6 +485,8 @@ public final class WaylandCompositor {
     public static native void nativeSetLsfgCachePath(String path);
 
     public static native void nativeSetLsfgNpu(boolean on, String dspDir, String paramsDir);
+
+    public static native void nativeSetLsfgNpuHudHold(boolean on);
 
     public static native void nativeSetFrameGenTuning(float flowScale, float refreshHz);
 

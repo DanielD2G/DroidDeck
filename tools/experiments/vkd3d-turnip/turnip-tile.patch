@@ -1,0 +1,29 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -10227,6 +10227,14 @@
+    }
+ }
+ 
++static bool
++tu_cs_tiled_plane(const uint16_t *local, const uint32_t *groups)
++{
++   return groups && groups[2] == 1 && groups[0] >= 4 && groups[1] >= 4 &&
++          local[2] == 1 && (local[0] == 4 || local[0] == 8 || local[0] == 16) &&
++          (local[1] == 4 || local[1] == 8);
++}
++
+ /* num_groups is NULL when it is not known. */
+ template <chip CHIP>
+ static struct tu_reg_value
+@@ -10236,6 +10244,11 @@
+    enum a6xx_threadsize thrsz_cs = dev->physical_device->info->props.supports_double_threadsize ? thrsz : THREAD128;
+    bool z_column_order = ir3_cs_z_column_order(v, v->local_size, num_groups);
+    unsigned tile_height = ir3_cs_wg_tile_height(v->local_size[1], z_column_order);
++   if (CHIP == A8XX && tu_cs_tiled_plane(v->local_size, num_groups)) {
++      /* With one Z slice, four group rows span whole 16-row UBWC macrotiles. */
++      z_column_order = false;
++      tile_height = 4;
++   }
+    return SP_CS_WGE_CNTL(CHIP, .linearlocalidregid = regid(63, 0), .threadsize = thrsz_cs,
+                          .workgrouprastorderzfirsten = z_column_order, .wgtilewidth = 4, .wgtileheight = tile_height);
+ }

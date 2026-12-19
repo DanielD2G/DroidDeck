@@ -1,0 +1,42 @@
+#version 450
+layout(local_size_x=16, local_size_y=8) in;
+layout(binding=0) uniform sampler2D current;
+layout(binding=3) uniform sampler2D forwardFlow;
+layout(binding=5) uniform sampler2D luma;
+layout(binding=6) uniform sampler2D previous;
+layout(binding=7) uniform sampler2D backwardFlow;
+layout(binding=8, r8) writeonly uniform image2D cut;
+shared vec2 stats[128];
+
+float difference(vec3 a, vec3 b) {
+    vec3 d = abs(a - b);
+    return max(d.r, max(d.g, d.b));
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    vec2 total = vec2(0);
+    vec2 pixel = 1.0 / vec2(textureSize(luma, 0));
+    for (int i = 0; i < 4; ++i) {
+        vec2 uv = (vec2(gl_LocalInvocationID.xy) + vec2(i & 1, i >> 1) * vec2(16, 8) + 0.5) / vec2(32, 16);
+        vec3 a = textureLod(previous, uv, 0).rgb;
+        vec3 b = textureLod(current, uv, 0).rgb;
+        vec2 f = textureLod(forwardFlow, uv, 0).xy;
+        vec2 r = textureLod(backwardFlow, uv, 0).xy;
+        float error = difference(a, b);
+        if (dot(f, f) < 16384.0)
+            error = min(error, difference(a, textureLod(current, uv + f * pixel, 0).rgb));
+        if (dot(r, r) < 16384.0)
+            error = min(error, difference(b, textureLod(previous, uv + r * pixel, 0).rgb));
+        total += vec2(error, step(0.12, error));
+    }
+    stats[lane] = total;
+    for (uint stride = 64; stride > 0; stride >>= 1) {
+        barrier();
+        if (lane < stride) stats[lane] += stats[lane + stride];
+    }
+    if (lane == 0) {
+        vec2 mean = stats[0] / 512.0;
+        imageStore(cut, ivec2(0), vec4(mean.x > 0.11 && mean.y > 0.42 ? 1.0 : 0.0));
+    }
+}

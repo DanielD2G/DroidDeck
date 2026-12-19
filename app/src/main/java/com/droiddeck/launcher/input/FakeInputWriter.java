@@ -845,7 +845,8 @@ public class FakeInputWriter {
 
     public synchronized void writePad(PadState state) {
         long now = SystemClock.uptimeMillis();
-        long due = axisPacing.dueAt(now, !pendingFullResend && onlyAxesMove(state));
+        long due = axisPacing.dueAt(now, !pendingFullResend && onlyAxesMove(state),
+                (latency & LATENCY_CONTROLLER) != 0);
         if (due > now) {
             pacedPad.copyFrom(state);
             if (axisPacing.hold(due))

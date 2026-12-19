@@ -1,0 +1,175 @@
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -803,6 +803,138 @@
+                               nir_metadata_control_flow, NULL);
+ }
+
++static bool
++ir3_subgroup_div_filter(const nir_instr *instr, const void *data)
++{
++   if (instr->type != nir_instr_type_alu)
++      return false;
++
++   const nir_alu_instr *alu = nir_instr_as_alu(instr);
++   if ((alu->op != nir_op_udiv && alu->op != nir_op_umod) ||
++       alu->def.bit_size != 32 || alu->def.num_components != 1 ||
++       !nir_src_is_intrinsic(alu->src[1].src))
++      return false;
++
++   return nir_src_as_intrinsic(alu->src[1].src)->intrinsic == nir_intrinsic_load_subgroup_size;
++}
++
++static nir_def *
++ir3_subgroup_div(nir_builder *b, nir_instr *instr, void *data)
++{
++   nir_alu_instr *alu = nir_instr_as_alu(instr);
++   nir_def *n = nir_ssa_for_alu_src(b, alu, 0);
++   nir_def *size = alu->src[1].src.ssa;
++
++   if (alu->op == nir_op_umod)
++      return nir_iand(b, n, nir_iadd_imm(b, size, -1));
++   return nir_ushr(b, n, nir_ufind_msb(b, size));
++}
++
++static bool
++single_wave_index(const nir_instr *instr)
++{
++   if (!ir3_subgroup_div_filter(instr, NULL))
++      return false;
++
++   const nir_alu_instr *alu = nir_instr_as_alu(instr);
++   return alu->op == nir_op_udiv && nir_src_is_intrinsic(alu->src[0].src) &&
++          nir_src_as_intrinsic(alu->src[0].src)->intrinsic == nir_intrinsic_load_local_invocation_index;
++}
++
++static bool
++single_wave_shared_eligible(nir_shader *s)
++{
++   bool shared = false;
++   nir_foreach_variable_with_modes(var, s, nir_var_mem_shared) {
++      if (var->constant_initializer || (var->data.access & (ACCESS_COHERENT | ACCESS_VOLATILE)))
++         return false;
++      shared = true;
++   }
++   if (!shared)
++      return false;
++
++   bool found = false;
++   nir_foreach_block (block, nir_shader_get_entrypoint(s)) {
++      nir_foreach_instr (instr, block) {
++         if (instr->type != nir_instr_type_intrinsic) {
++            found |= single_wave_index(instr);
++            continue;
++         }
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         if (intr->intrinsic == nir_intrinsic_deref_atomic ||
++             intr->intrinsic == nir_intrinsic_deref_atomic_swap ||
++             (nir_intrinsic_has_access(intr) &&
++              (nir_intrinsic_access(intr) & (ACCESS_COHERENT | ACCESS_VOLATILE))))
++            return false;
++      }
++   }
++   return found;
++}
++
++bool
++ir3_nir_opt_single_wave_shared(nir_shader *s, const struct ir3_compiler *compiler,
++                               enum ir3_wavesize_option api, enum ir3_wavesize_option real)
++{
++   if (s->info.stage != MESA_SHADER_COMPUTE || s->info.internal ||
++       compiler->gen != 8 || compiler->info->threadsize_base != 64 ||
++       api != IR3_SINGLE_ONLY || real != IR3_SINGLE_ONLY ||
++       s->info.workgroup_size_variable || nir_static_workgroup_size(s) > 64 ||
++       s->info.min_subgroup_size > 64 || s->info.max_subgroup_size != 64 ||
++       s->info.shared_memory_explicit_layout || s->info.zero_initialize_shared_memory ||
++       !single_wave_shared_eligible(s))
++      return false;
++
++   /* Every local index is smaller than the fixed API subgroup size. */
++   nir_builder b = nir_builder_create(nir_shader_get_entrypoint(s));
++   nir_foreach_block (block, b.impl) {
++      nir_foreach_instr_safe (instr, block) {
++         if (single_wave_index(instr)) {
++            b.cursor = nir_before_instr(instr);
++            nir_def_replace(&nir_instr_as_alu(instr)->def, nir_imm_int(&b, 0));
++         }
++      }
++   }
++   nir_foreach_block (block, b.impl) {
++      nir_foreach_instr_safe (instr, block) {
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         if (intr->intrinsic == nir_intrinsic_load_subgroup_size) {
++            b.cursor = nir_before_instr(instr);
++            nir_def_replace(&intr->def, nir_imm_intN_t(&b, 64, intr->def.bit_size));
++         }
++      }
++   }
++   nir_progress(true, b.impl, nir_metadata_control_flow);
++   NIR_PASS(_, s, nir_opt_constant_folding);
++   NIR_PASS(_, s, nir_opt_algebraic);
++   NIR_PASS(_, s, nir_opt_dead_cf);
++   NIR_PASS(_, s, nir_opt_remove_phis);
++   NIR_PASS(_, s, nir_opt_dce);
++
++   /* The uniform promotion pass requires lowered continues. */
++   nir_foreach_block (block, b.impl) {
++      if (nir_block_get_following_loop(block))
++         return true;
++   }
++
++   const nir_opt_shared_vars_to_subgroup_options options = {
++      .optimize_constant_access_to_uniform = true,
++      .ballot_num_components = 1,
++      .ballot_size = 64,
++   };
++   unsigned saved_min = s->info.min_subgroup_size;
++   s->info.min_subgroup_size = 64;
++   bool promoted = false;
++   NIR_PASS(promoted, s, nir_opt_shared_vars_to_subgroup, &options);
++   s->info.min_subgroup_size = saved_min;
++   if (promoted) {
++      NIR_PASS(_, s, nir_opt_dead_write_vars);
++      NIR_PASS(_, s, nir_remove_dead_variables, nir_var_mem_shared, NULL);
++   }
++   return true;
++}
++
+ void
+ ir3_finalize_nir(struct ir3_compiler *compiler,
+                  const struct ir3_shader_nir_options *options,
+@@ -906,6 +1038,11 @@
+       .fp32_udiv_correction = true,
+    };
+    bool progress = OPT(s, nir_opt_idiv_const, 8);
++   /* The API subgroup size is specialized later, after integer division. */
++   if (compiler->gen == 8 && s->info.stage == MESA_SHADER_COMPUTE &&
++       compiler->info->threadsize_base == 64)
++      progress |= nir_shader_lower_instructions(s, ir3_subgroup_div_filter,
++                                                 ir3_subgroup_div, NULL);
+    progress |= OPT(s, nir_lower_idiv, &idiv_options);
+
+    /* Remove unused components from IO loads. */
+--- a/src/freedreno/ir3/ir3_nir.h
++++ b/src/freedreno/ir3/ir3_nir.h
+@@ -71,6 +71,8 @@
+ bool ir3_optimize_loop(struct ir3_compiler *compiler,
+                        struct ir3_optimize_options *options, nir_shader *s);
+ void ir3_nir_lower_io_vars_to_temporaries(nir_shader *s);
++bool ir3_nir_opt_single_wave_shared(nir_shader *s, const struct ir3_compiler *compiler,
++                                    enum ir3_wavesize_option api, enum ir3_wavesize_option real);
+ void ir3_finalize_nir(struct ir3_compiler *compiler,
+                       const struct ir3_shader_nir_options *options,
+                       nir_shader *s);
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3749,6 +3749,8 @@
+             nir_address_format_64bit_global_32bit_offset);
+
+    if (nir->info.stage == MESA_SHADER_COMPUTE) {
++      NIR_PASS(_, nir, ir3_nir_opt_single_wave_shared, dev->compiler,
++               key->api_wavesize, key->real_wavesize);
+       NIR_PASS(_, nir, nir_lower_vars_to_explicit_types,
+                nir_var_mem_shared, shared_type_info);
+       NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_shared,

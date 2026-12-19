@@ -1,5 +1,7 @@
 # Agent control
 
+Before running app commands, [reserve a device](device-reservations.md) and set `ADB_SERIAL` and `DD_LEASE` in your task shell.
+
 `tools/droiddeckctl` drives DroidDeck on a real device over ADB, for agents and scripts that test
 the app end to end: start and stop sessions, launch and quit Steam games, wait for a game to have
 focus, send input, inspect the app's UI and gamescope's windows, run commands inside the session,
@@ -43,6 +45,7 @@ Player controls and observations work over authorized ADB on any build: `state`,
 
 **Setup > Developer > droiddeckctl** is off by default in every build, including debug builds.
 It enables `run`, `guest`, `cdp`, all `env` operations, `override`, `prefs`, `settings set`, `steam`,
+`companion` ([companion packages](development/bottom-screen-companion-api.md#companion-packages)),
 and `glasses raw`. The
 toggle switches directly without a confirmation dialog. The bridge refuses to change it through `ui`
 or preference writes. The existing preference key, `setting-agent-commands` test tag, JSON command
@@ -199,6 +202,8 @@ tools/droiddeckctl prefs get session
 tools/droiddeckctl prefs get session orientation dualScreenMode
 tools/droiddeckctl prefs set session some_key true
 tools/droiddeckctl prefs set session some_key 30 --type int
+tools/droiddeckctl companion push ./packages/isaac-duo --app 250900
+tools/droiddeckctl companion list|enable <id> <appid>|disable <appid>|remove <id>
 
 tools/droiddeckctl logs latest ./session-artifacts
 tools/droiddeckctl screenshot
@@ -281,7 +286,8 @@ out reads `[login=false]`. `warnings` says in words when Steam will not sync. `s
 Setup > Developer > droiddeckctl.
 
 `ui` sees every window of the app on every display. `ui click` runs a node's click action, which
-works for nodes scrolled out of view; `ui tap` touches the middle of the node on whichever display
+works for nodes scrolled out of view; a tagged row or a label without one of its own clicks its first clickable
+child (the switch in a setting row) or its nearest clickable parent (the button around a label); `ui tap` touches the middle of the node on whichever display
 shows it, for the few controls that only react to a real touch. `ui wait <tag>` (or `--match`)
 returns once a node appears, `--gone` once it disappears. `ui dump --tag <prefix>`, `--match`,
 `--display` and `--compact` cut the dump down to the nodes asked for.
@@ -289,7 +295,7 @@ returns once a node appears, `--gone` once it disappears. `ui dump --tag <prefix
 `android tap|swipe|key|text` sends Android-level input (`adb shell input`) to any display, named by id
 or as `main`/`top` and `second`/`bottom`: the bottom screen of a dual-screen device, Android's own
 dialogs, or DroidDeck's screens without a session. `input` instead goes to the session's guest.
-`app front` brings DroidDeck's launcher to the front, `app stop` force-stops it, `app restart` does
+`app front` brings a running session back to the front (like Play), or else DroidDeck's launcher, `app stop` force-stops it, `app restart` does
 both, `app home` presses Home and `app status` reports its pid and the resumed activities.
 
 `--wait-change` on `input` and `android` commands compares the screen (the main display, or
@@ -311,6 +317,70 @@ compositor has no layer of its own; `--layer <substring>` measures any other lay
 the present-to-present histogram and the share of intervals off the usual cadence. A game's own fps
 counter counts frames handed over, not frames shown, so it can read 60 while one frame in four
 stays on screen for two refreshes.
+
+`pacing --seconds 60 --target-fps 60` also reports early and late intervals and the percentage
+within 1 ms of the requested frame period. Use a target that divides the display refresh rate
+when testing for even pacing. A steady 40 fps at 120 Hz is regular but misses a 60 fps target.
+The percentages keep extra precision when rounding would hide an outlier at 0% or 100%.
+`p95Ms`, `p99Ms` and `maxBucketMs` use SurfaceFlinger's histogram buckets, which are approximate,
+especially for long stalls. The measurements include any generated frames on that layer.
+On the same host, `pacing` and `wait frames` share a lock per device serial. A second capture
+fails immediately because enabling or stopping the counters would invalidate the first one.
+
+For zone changes, try `pacing --seconds 45 --target-fps 60 --sample-presents`. This also polls
+SurfaceFlinger's presentation history for one active Wayland game layer every 400 ms. The
+`sampledPresents` object reports `p50Ms`, `p95Ms`, `p99Ms`, the longest observed interval and
+counts over 50 and 100 ms. These percentiles use nearest ranks of actual timestamp differences
+rounded to 0.001 ms. The top-level percentiles use the coarser SurfaceFlinger histogram buckets.
+With `--target-fps`, prefer `sampledPresents.onTargetPercent` and its early and late counts.
+The sampler checks the 1 ms tolerance before rounding. For example, 34.72 ms falls outside
+the tolerance at 30 fps even though the 34 ms histogram bucket is inside it.
+`sampledPresents.refreshPeriodsNs` lists distinct positive periods from the latency headers.
+Use `pacing --present-series --target-fps 30` for a replayable sample. This enables
+`--sample-presents` and adds ordered `intervalsNs` and `gapOffsets` to `sampledPresents`.
+Each offset counts the intervals collected before a history gap. Split there before
+computing rolling rates or consecutive misses. Multiple gaps can share one offset.
+`lastPresentNs` holds the last SurfaceFlinger timestamp. Work backwards by subtracting
+intervals up to the last gap. Align clock domains before comparing with Perfetto.
+It can be empty when those headers are unavailable. Keep the top-level `refreshRates` as
+reported by TimeStats. Its rate labels can differ from the periods observed while polling.
+The sampler excludes frames already in the history at startup and measures a slightly shorter window
+than the histogram. A nonzero `historyGaps` means some history was lost. Intervals across
+those gaps are excluded. Repeat captures with gaps before drawing conclusions about stalls.
+Extra polling incurs some overhead. This option requires timestamp support and excludes `--layer`.
+
+Each entry in `readyToPresentNs` belongs to the presentation that ends the corresponding interval.
+It subtracts the game layer's frame-ready timestamp from its actual presentation timestamp.
+Missing, conflicting or invalid ready timestamps give `null`. This measures one stage of display
+latency. See the [local pipeline profiler](../tools/experiments/pipeline.md) to align the series with
+CPU scheduling, FEX counters, memory pressure, Android composition and optional GPU and queue traces.
+
+For a reversible change in one session, capture four runs of the same route and duration.
+Use the same warmup after each change and verify the effective mode in the runtime log.
+Save the JSON from `tools/droiddeckctl pacing --seconds 18 --target-fps 30 --present-series`
+for each run. Use A for the control and B for the candidate. Keep files in acquisition order.
+
+```sh
+python3 tools/experiments/pacing_compare.py --order ABBA a1.json b1.json b2.json a2.json
+```
+
+Use `--order BAAB` when the candidate ran first. The comparison accepts raw pacing results
+and benchmark records with a `pacing` field. It rejects incomplete history, overlapping
+timestamps, different layers, target rates and refresh periods. It checks device, app,
+sessionId and output when recorded. Check the game scene, internal resolution and driver
+separately. The tool cannot infer these from frame timestamps.
+
+`savedMs` averages the two control-minus-candidate differences with equal weight.
+`pooledSavedMs` weights individual intervals. Compare both pairs against the absolute
+difference between repeats of each mode. `repeatSpreadMs` reports the larger difference.
+The flags highlight differences in CPU limits, duration and refresh rates and effects within
+that spread. They are diagnostic, not a statistical test. CPU limits are available in wrapped
+records with `maxPolicy6kHz` or `systemVmstat[].cap`. A perfect window has every interval
+within 1 ms of the target. Windows overlap and stay within each run. Their default size is
+twice the target FPS. Override the number of intervals with `--window`.
+
+For paired tests on a rooted lab device, [session efficiency](https://github.com/Droid-Deck/DroidDeck/blob/main/docs/session-efficiency.md) measures displayed
+frames, USB input energy and CPU time outside the game in one capture. Replay works without a device.
 
 `thermal` reports the battery temperature (`dumpsys battery`), the thermal status
 (`dumpsys thermalservice`, 0 NONE to 6 SHUTDOWN) and each CPU policy's `scaling_max_freq` against

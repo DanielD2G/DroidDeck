@@ -72,6 +72,26 @@ class AxisPacingTest {
         assertTrue("$writes writes", writes in 249..251)
     }
 
+    @Test fun lowLatencyAllowsEveryMillisecondWithoutManufacturingSamples() {
+        val pacing = AxisPacing(4)
+        for (now in 100L..1099L) {
+            assertEquals(now, pacing.dueAt(now, true, lowLatency = true))
+            pacing.wrote(now)
+            assertEquals(now + 1, pacing.dueAt(now, true, lowLatency = true))
+            assertEquals(now, pacing.dueAt(now, false, lowLatency = true))
+        }
+        assertEquals(1103L, pacing.dueAt(1100, true))
+    }
+
+    @Test fun lowLatencyCanAdvanceAPendingWriteWithoutDuplicatingIt() {
+        val pacing = AxisPacing(4)
+        pacing.wrote(100)
+        assertTrue(pacing.hold(pacing.dueAt(100, true)))
+        assertTrue(pacing.hold(pacing.dueAt(100, true, lowLatency = true)))
+        assertTrue(pacing.release(101))
+        assertFalse(pacing.release(104))
+    }
+
     @Test fun aPadSlowerThanTheIntervalIsNeverDelayed() {
         val pacing = AxisPacing(4)
         for (now in 0L until 1000L step 5) {

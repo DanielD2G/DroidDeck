@@ -1,0 +1,15 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -494,6 +494,12 @@
+        */
+       tu_cs_emit_wfi(cs);
+       tu_cs_emit_pkt7(cs, CP_CCHE_INVALIDATE, 0);
++
++      /* CCHE invalidation is a register write. Reuse the WFI immediately
++       * before it only if no intervening wait or slice fence can follow. */
++      if (CHIP == A8XX && !emit_subpass_slice_fence &&
++          !(flushes & (TU_CMD_FLAG_WAIT_MEM_WRITES | TU_CMD_FLAG_WAIT_FOR_ME)))
++         flushes &= ~TU_CMD_FLAG_WAIT_FOR_IDLE;
+    }
+    if (CHIP == A7XX && (flushes & TU_CMD_FLAG_RTU_INVALIDATE) &&
+        FD_QUIRK(cmd_buffer->device->physical_device->info, QCTDD10497382_rt_workaround))

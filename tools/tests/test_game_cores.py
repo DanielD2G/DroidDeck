@@ -104,6 +104,14 @@ class GameCoresTest(unittest.TestCase):
         self.step({(100, 100): (0.7, 6), (100, 101): (0.6, 2), (100, 102): (0.6, 3), (100, 103): (0.5, 4)})
         self.assertEqual(FAST, self.cores.state[103])
 
+    def test_busy_threads_can_replace_incumbents_without_churning_on_noise(self):
+        pick = MODULE['pick_top']
+        top = pick(set(), {100: .95, 101: .93, 102: .50, 103: .30}, 2)
+        self.assertEqual(top, {100, 101})
+        self.assertEqual(pick(top, {100: .76, 101: .72, 102: .80, 103: .81}, 2), top)
+        self.assertEqual(pick(top, {100: .12, 101: .13, 102: .98, 103: .97}, 2), {102, 103})
+        self.assertEqual(pick(top, {100: .11, 101: .09, 102: .29}, 2), {100})
+
     def test_a_heavy_game_keeps_every_core_and_only_its_busiest_threads_go_fast(self):
         self.process(100, (101, 102, 103, 104))
         self.focus_on(100)
@@ -155,6 +163,66 @@ class GameCoresTest(unittest.TestCase):
         self.governor.tick()
         for tid in (100, 101, 50):
             self.assertEqual({2, 3, 4, 5, 6, 7}, self.cores.state[tid], tid)
+
+    def queued_step(self, delay, start=10):
+        for tid in range(101, 106):
+            path = self.proc / '100/task' / str(tid)
+            (path / 'schedstat').write_text(f'9000000000 {delay} 27\n')
+            self.run_thread(100, tid, 0.08, 6)
+            fields = (path / 'stat').read_text().split()
+            fields[22] = str(start)
+            (path / 'stat').write_text(' '.join(fields))
+        self.step({(100, 100): (0.5, 7)})
+
+    def start_workers(self):
+        self.process(100, range(101, 106), cpus={2, 3, 4, 5, 6, 7})
+        self.focus_on(100)
+        self.governor.tick()
+        self.queued_step(0)
+        self.queued_step(10000000000)
+        self.assertEqual(FAST, self.cores.state[101])
+
+    def test_sustained_runnable_queue_releases_workers_with_low_average_cpu(self):
+        self.start_workers()
+        self.queued_step(10300000000)
+        self.assertEqual(FAST, self.cores.state[101])
+        self.queued_step(10600000000)
+        self.assertEqual({2, 3, 4, 5, 6, 7}, self.cores.state[100])
+        self.assertEqual({2, 3, 4, 5, 6, 7}, self.cores.state[101])
+        self.queued_step(10600000000)
+        self.assertEqual({2, 3, 4, 5, 6, 7}, self.cores.state[101])
+
+    def test_transient_wait_missing_counter_and_reused_tid_do_not_force_migration(self):
+        self.start_workers()
+        for value in (10300000000, 10300000000, 10600000000, 'bad', 11000000000, 11300000000):
+            self.queued_step(value)
+            self.assertEqual(FAST, self.cores.state[101])
+        self.queued_step(11600000000, start=11)
+        self.assertEqual(FAST, self.cores.state[101])
+        self.assertEqual(0, self.placer.queued)
+
+    def test_parallel_load_does_not_repeatedly_collapse_onto_fast_cores(self):
+        self.start_workers()
+        self.queued_step(10300000000)
+        self.queued_step(10600000000)
+        for _ in range(int(RETRY_AFTER / POLL) + 1):
+            self.queued_step(10600000000)
+        self.assertEqual({2, 3, 4, 5, 6, 7}, self.cores.state[101])
+        self.step({(100, 100): (0.3, 6)})
+        self.assertEqual(FAST, self.cores.state[101])
+
+    def test_app_id_does_not_affect_placement_or_release(self):
+        self.process(100, (101,))
+        self.process(200, (201,))
+        self.focus_on(100)
+        self.governor.tick()
+        self.step({(100, 100): (0.5, 6)})
+        self.assertEqual(FAST, self.cores.state[100])
+        self.focus_on(200, app=2215430)
+        self.governor.tick()
+        self.step({(200, 200): (0.2, 6), (200, 201): (0.1, 2)})
+        self.assertEqual(EVERY, self.cores.state[100])
+        self.assertEqual(FAST, self.cores.state[201])
 
     def test_the_steam_overlay_over_a_running_game_keeps_the_game_placed(self):
         self.process(100, (101,))

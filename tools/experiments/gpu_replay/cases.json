@@ -1,0 +1,9 @@
+[
+  {"name":"control", "mode":"sysmem"},
+  {"name":"alias", "mode":"sysmem", "merge":true},
+  {"name":"gmem", "mode":"gmem"},
+  {"name":"auto", "mode":""},
+  {"name":"IR3", "mode":"sysmem", "library":"ir3.so"},
+  {"name":"vkd3d-opt", "mode":"sysmem", "shader":"opt.spv"},
+  {"name":"IR3-defer", "mode":"sysmem", "library":"defer.so"}
+]

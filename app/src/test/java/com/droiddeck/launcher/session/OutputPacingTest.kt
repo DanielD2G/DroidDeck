@@ -48,6 +48,14 @@ class OutputPacingTest {
         assertEquals(SessionPrefs.FPS_UNPACED, SessionPrefs.compositorFpsLimit(0, hostCap = SessionPrefs.hostFrameCap(120f, 120f)))
     }
 
+    @Test fun theGameCapIsAppliedBeforeFrameGenerationAndTheLayerVotesTheOutputRate() {
+        assertEquals(60, SessionPrefs.layerLimit(30, 2, 0, 0))
+        assertEquals(30, SessionPrefs.layerLimit(30, 1, 0, 0))
+        assertEquals(60, SessionPrefs.layerLimit(45, 3, 0, 60))
+        assertEquals(90, SessionPrefs.layerLimit(45, 2, 90, 0))
+        assertEquals(SessionPrefs.FPS_UNPACED, SessionPrefs.layerLimit(SessionPrefs.FPS_UNPACED, 2, 0, 0))
+    }
+
     @Test fun theLayerVotesOnlyTheSessionsOwnLimits() {
         assertEquals(30f, SessionPrefs.layerFrameRate(SessionPrefs.compositorFpsLimit(0, 30), 120f, false), 0f)
         assertEquals(45f, SessionPrefs.layerFrameRate(SessionPrefs.compositorFpsLimit(0, 45), 120f, false), 0f)

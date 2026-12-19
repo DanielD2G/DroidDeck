@@ -535,6 +535,10 @@ void fge_lsfg_npu_set_t2_callbacks(const fge_t2_callbacks *cb) {
     applyT2CallbacksToLsfg();
 }
 
+void fge_lsfg_npu_set_hud_hold(int on) {
+    if (g_kind == 0 && g_lsfg) g_lsfg->npu().setHudHold(on != 0);
+}
+
 void fge_lsfg_npu_t2_set_rot(int rot) {
     if (g_kind == 0 && g_lsfg) g_lsfg->npu().setT2Rot(rot);
 }
@@ -577,7 +581,7 @@ void fge_frame_done(void) { if (g_kind == 0 && g_lsfg) g_lsfg->frameDone(); }
 void fge_idle(void) { if (g_kind == 0 && g_lsfg) g_lsfg->idle(); }
 
 const char *fge_engine_name(int kind) {
-    return kind == 2 ? "ZeroFG" : kind == 1 ? "DD-FG Native" : "LSFG Native";
+    return kind == 3 ? "Snapdragon" : kind == 2 ? "ZeroFG" : kind == 1 ? "DD-FG Native" : "LSFG Native";
 }
 const char *fge_build_info(void) {
     /* ZeroFG can move from Auto to Compat after start (a failed Resize), so its label is read when shown. */

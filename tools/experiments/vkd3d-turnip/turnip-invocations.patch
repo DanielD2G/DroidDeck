@@ -1,0 +1,286 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -690,6 +690,8 @@
+    uint32_t total_renderpasses;
+    uint32_t total_dispatches;
+    bool sample_draw;
++   bool sample_invocations;
++   unsigned app_stat_queries;
+ 
+    unsigned tile_render_pass_count;
+    bool renderpass_cb_disabled;
+@@ -900,6 +902,9 @@
+                         void *data, uint32_t size);
+ 
+ void tu_flush_buffer_write_cp(VkCommandBuffer commandBuffer);
++
++inline char tu_trace_vs_invocations;
++inline char tu_trace_fs_invocations;
+ 
+ enum fd_gpu_event : uint32_t;
+ 
+--- a/src/freedreno/vulkan/tu_query_pool.cc
++++ b/src/freedreno/vulkan/tu_query_pool.cc
+@@ -1493,6 +1493,7 @@
+          emit_begin_perf_query_derived<CHIP>(cmdbuf, pool, query);
+       break;
+    case VK_QUERY_TYPE_PIPELINE_STATISTICS:
++      cmdbuf->state.app_stat_queries++;
+       emit_begin_stat_query<CHIP>(cmdbuf, pool, query);
+       break;
+    case VK_QUERY_TYPE_TIMESTAMP:
+@@ -2264,6 +2265,7 @@
+       break;
+    case VK_QUERY_TYPE_PIPELINE_STATISTICS:
+       emit_end_stat_query<CHIP>(cmdbuf, pool, query);
++      cmdbuf->state.app_stat_queries--;
+       break;
+    case VK_QUERY_TYPE_TIMESTAMP:
+       UNREACHABLE("Unimplemented query type");
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -2501,6 +2501,17 @@
+                         uint64_t src_offset_B,
+                         uint32_t size_B)
+ {
++   if (src_buffer == &tu_trace_vs_invocations ||
++       src_buffer == &tu_trace_fs_invocations) {
++      auto *bo = static_cast<struct tu_suballoc_bo *>(dst_buffer);
++      auto *stream = static_cast<struct tu_cs *>(cs);
++      assert(size_B == 8 && !((bo->iova + dst_offset_B) & 7));
++      auto reg = src_buffer == &tu_trace_vs_invocations
++                    ? __RBBM_PIPESTAT_VSINVOCATIONS<A8XX>({})
++                    : __RBBM_PIPESTAT_PSINVOCATIONS<A8XX>({});
++      stream->reg_to_mem(bo->iova + dst_offset_B, reg, { .cnt = 2, .is_64b = true });
++      return;
++   }
+    assert(src_buffer == NULL);
+    if (src_offset_B)
+       tu_copy_buffer(ut->utctx, cs, src_buffer, src_offset_B, dst_buffer,
+@@ -3381,7 +3392,7 @@
+    list_inithead(&device->copy_timestamp_cs_pool);
+    u_trace_context_init(&device->trace_context, device,
+                      sizeof(uint64_t),
+-                     12,
++                     16,
+                      tu_trace_create_buffer,
+                      tu_trace_destroy_buffer,
+                      TU_CALLX(device, tu_trace_record_ts),
+--- a/src/freedreno/vulkan/tu_tracepoints.py
++++ b/src/freedreno/vulkan/tu_tracepoints.py
+@@ -170,7 +170,12 @@
+                   copy_func='strcpy'),
+               Arg(type='tu_sha1_str', var='fs_sha1',  c_format='%s',
+                   copy_func='strcpy'),
+-              ], tp_default_enabled=False)
++              Arg(type='uint64_t', var='vsBegin', c_format='%" PRIu64 "', is_indirect=True),
++              Arg(type='uint64_t', var='fsBegin', c_format='%" PRIu64 "', is_indirect=True)],
++             end_args=[Arg(type='uint32_t', var='sampled', c_format='%u'),
++                       Arg(type='uint64_t', var='vsEnd', c_format='%" PRIu64 "', is_indirect=True),
++                       Arg(type='uint64_t', var='fsEnd', c_format='%" PRIu64 "', is_indirect=True)],
++             tp_default_enabled=False)
+ 
+ begin_end_tp('binning_ib')
+ begin_end_tp('concurrent_binning_ib')
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8822,6 +8822,40 @@
+    }
+ }
+ 
++static bool
++tu_sample_invocations(struct tu_cmd_buffer *cmd)
++{
++   const unsigned modes = p_atomic_read_relaxed(&cmd->rp_trace.utctx->enabled_traces);
++   return (modes & U_TRACE_TYPE_PRINT) && (modes & U_TRACE_TYPE_INDIRECTS) &&
++          (tu_gpu_tracepoint & TU_GPU_TRACEPOINT_DRAW) &&
++          TU_DEBUG(SYSMEM) && !cmd->device->physical_device->instance->drirc.perf.allow_concurrent_binning &&
++          cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY &&
++          !(cmd->usage_flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT) &&
++          !cmd->state.app_stat_queries && !cmd->state.prim_counters_running;
++}
++
++static void
++tu_bracket_invocations(struct tu_cmd_buffer *cmd, struct tu_cs *cs, bool begin)
++{
++   tu_emit_event_write<A8XX>(cmd, cs, begin ? FD_START_PRIMITIVE_CTRS : FD_STOP_PRIMITIVE_CTRS);
++   tu_emit_event_write<A8XX>(cmd, cs, begin ? FD_START_FRAGMENT_CTRS : FD_STOP_FRAGMENT_CTRS);
++   /* Use the same counter barrier as Vulkan pipeline statistics on A8xx. */
++   tu_cs_emit_wfi(cs);
++   tu_cs_emit_pkt7(cs, CP_BARRIER, 1);
++   tu_cs_emit(cs, 1);
++}
++
++static void
++tu_finish_sampled_draw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
++{
++   const bool count = cmd->state.sample_invocations;
++   if (count)
++      tu_bracket_invocations(cmd, cs, false);
++   trace_end_draw(&cmd->rp_trace, cs, count,
++                  { .bo = count ? &tu_trace_vs_invocations : nullptr, .offset = 0 },
++                  { .bo = count ? &tu_trace_fs_invocations : nullptr, .offset = 0 });
++}
++
+ template <chip CHIP>
+ static VkResult
+ tu6_draw_common(struct tu_cmd_buffer *cmd,
+@@ -8834,14 +8868,21 @@
+    struct tu_render_pass_state *rp = &cmd->state.rp;
+ 
+    cmd->state.sample_draw = p_atomic_read_relaxed(&cmd->device->vk.current_frame) % 11 == 0;
+-   if (cmd->state.sample_draw)
++   if (cmd->state.sample_draw) {
++      const bool count = CHIP == A8XX && tu_sample_invocations(cmd);
++      cmd->state.sample_invocations = count;
++      if (count)
++         tu_bracket_invocations(cmd, cs, true);
+       trace_start_draw(
+       &cmd->rp_trace, &cmd->draw_cs, cmd, draw_count, instances, indexed, cmd->state.dirty,
+       const_cast<char *>(program->stage_blake3[MESA_SHADER_VERTEX]),
+       const_cast<char *>(program->stage_blake3[MESA_SHADER_TESS_CTRL]),
+       const_cast<char *>(program->stage_blake3[MESA_SHADER_TESS_EVAL]),
+       const_cast<char *>(program->stage_blake3[MESA_SHADER_GEOMETRY]),
+-      const_cast<char *>(program->stage_blake3[MESA_SHADER_FRAGMENT]));
++      const_cast<char *>(program->stage_blake3[MESA_SHADER_FRAGMENT]),
++      { .bo = count ? &tu_trace_vs_invocations : nullptr, .offset = 0 },
++      { .bo = count ? &tu_trace_fs_invocations : nullptr, .offset = 0 });
++   }
+ 
+    /* Emit state first, because it's needed for bandwidth calculations */
+    uint32_t dynamic_draw_state_dirty = 0;
+@@ -9533,7 +9574,7 @@
+       iova += (uint64_t)chunk * stride;
+       draw_id_offset += chunk;
+    } while (remaining > 0);
+-   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+ }
+ 
+ /* Multi-draws as the Qualcomm driver sends them (DriverLab recording): CP_DRAW_INDIRECT_MULTI
+@@ -9585,7 +9626,7 @@
+       iova += (uint64_t)chunk * stride;
+       draw_id_offset += chunk;
+    } while (remaining > 0);
+-   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+ }
+ 
+ template <chip CHIP>
+@@ -9618,7 +9659,7 @@
+    tu_cs_emit(cs, instanceCount);
+    tu_cs_emit(cs, vertexCount);
+ 
+-   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+ }
+ TU_GENX(tu_CmdDraw);
+ 
+@@ -9681,7 +9722,7 @@
+    }
+ 
+    if (i != 0)
+-      if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++      if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+ }
+ TU_GENX(tu_CmdDrawMultiEXT);
+ 
+@@ -9756,7 +9797,7 @@
+          tu_cs_emit_pkt7(cs, CP_WAIT_FOR_IDLE, 0);
+          offset += count;
+       }
+-      if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++      if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+       return;
+    }
+ 
+@@ -9768,7 +9809,7 @@
+    tu_cs_emit_qw(cs, cmd->state.index_va);
+    tu_cs_emit(cs, cmd->state.max_index_count);
+ 
+-   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+ }
+ TU_GENX(tu_CmdDrawIndexed);
+ 
+@@ -9838,7 +9879,7 @@
+    }
+ 
+    if (i != 0)
+-      if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++      if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+ }
+ TU_GENX(tu_CmdDrawMultiIndexedEXT);
+ 
+@@ -9917,7 +9958,7 @@
+          tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
+          tu_cs_emit_qw(cs, indirect_va + (uint64_t) i * stride);
+       }
+-      if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++      if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+       return;
+    }
+ 
+@@ -9945,7 +9986,7 @@
+       draw_id_offset += chunk;
+    } while (remaining > 0);
+ 
+-   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+ }
+ TU_GENX(tu_CmdDrawIndirect);
+ 
+@@ -9978,7 +10019,7 @@
+          tu_cs_emit(cs, cmd->state.max_index_count);
+          tu_cs_emit_qw(cs, indirect_va + (uint64_t) i * stride);
+       }
+-      if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++      if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+       return;
+    }
+ 
+@@ -10008,7 +10049,7 @@
+       draw_id_offset += chunk;
+    } while (remaining > 0);
+ 
+-   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+ }
+ TU_GENX(tu_CmdDrawIndexedIndirect);
+ 
+@@ -10164,7 +10205,7 @@
+       tu_cs_emit(cs, stride);
+    }
+ 
+-   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+ }
+ TU_GENX(tu_CmdDrawIndirectCount);
+ 
+@@ -10217,7 +10258,7 @@
+       tu_cs_emit(cs, stride);
+    }
+ 
+-   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+ }
+ TU_GENX(tu_CmdDrawIndexedIndirectCount);
+ 
+@@ -10267,7 +10308,7 @@
+    tu_cs_emit(cs, counterOffset);
+    tu_cs_emit(cs, vertexStride);
+ 
+-   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+ }
+ TU_GENX(tu_CmdDrawIndirectByteCountEXT);
+ 
+@@ -11299,7 +11340,7 @@
+       }
+    }
+ 
+-   if (cmd->state.sample_draw) trace_end_draw(&cmd->rp_trace, cs);
++   if (cmd->state.sample_draw) tu_finish_sampled_draw(cmd, cs);
+ }
+ 
+ template <chip CHIP>

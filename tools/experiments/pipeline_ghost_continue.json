@@ -1,0 +1,5 @@
+[
+  ["wait", "frames", "--count", "830", "--timeout", "90"],
+  ["input", "gamepad", "a", "--wait-change"],
+  ["wait", "frames", "--count", "508", "--timeout", "70"]
+]

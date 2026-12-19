@@ -29,6 +29,36 @@ def load(name):
 ctl = load("droiddeckctl")
 scenario = load("droiddeck-scenario")
 
+
+class CommandBudgetTest(unittest.TestCase):
+    def test_admission_and_adb_use_same_budget(self):
+        with unittest.mock.patch.object(ctl, "adb_path", return_value="adb"), \
+                unittest.mock.patch.object(ctl, "resolve_serial", return_value="device"), \
+                unittest.mock.patch.object(ctl.leases, "bounded_shell") as call, \
+                contextlib.redirect_stdout(io.StringIO()):
+            call.return_value.returncode = 17
+            self.assertEqual(ctl.main(["--new-work-seconds", "480", "adb", "shell", "exit 17"]), 17)
+            call.assert_called_once_with("adb", "device", "exit 17", 480)
+
+    def test_bounded_state_never_uses_broadcast(self):
+        with unittest.mock.patch.object(ctl, "adb_path", return_value="adb"), \
+                unittest.mock.patch.object(ctl, "resolve_serial", return_value="device"), \
+                unittest.mock.patch.object(ctl.leases, "bounded_shell") as call, \
+                unittest.mock.patch.object(ctl, "receiver_call") as receiver, contextlib.redirect_stdout(io.StringIO()):
+            call.return_value.returncode = 127
+            self.assertNotEqual(ctl.main(["--new-work-seconds", "60", "state"]), 0)
+            call.assert_called_once_with("adb", "device", f"content call --uri {ctl.AUTHORITY} --method state", 60,
+                                         capture=True)
+            receiver.assert_not_called()
+
+    def test_invalid_budget_cannot_dispatch(self):
+        with unittest.mock.patch.object(ctl, "adb_path") as adb, contextlib.redirect_stdout(io.StringIO()):
+            for args in (["0", "adb", "shell", "true"], ["1", "state"], ["60", "adb", "shell"],
+                         ["30", "adb", "logcat"], ["300", "install", "foo.apk"]):
+                self.assertNotEqual(ctl.main(["--new-work-seconds", *args]), 0)
+            adb.assert_not_called()
+
+
 FAKE_ADB = textwrap.dedent('''\
     #!/usr/bin/env python3
     import base64, json, os, sys
@@ -189,6 +219,9 @@ class FakeAdbTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.dir = Path(self.temp.name)
         self.adb = self.dir / "adb"
+        guard = unittest.mock.patch("device_reservation.guard")
+        guard.start()
+        self.addCleanup(guard.stop)
         self.adb.write_text(FAKE_ADB)
         self.adb.chmod(self.adb.stat().st_mode | stat.S_IEXEC)
         self.config = self.dir / "config.json"
@@ -385,6 +418,13 @@ class DroiddeckctlTest(FakeAdbTest):
         self.assertEqual("INVALID_NAME", out["error"]["code"])
         self.assertEqual(["access"], [c.get("method") for c in self.calls()])
 
+    def test_lab_adpf_action(self):
+        self.configure({"lab-adpf": {"ok": True, "state": "sampling"}})
+        code, out = self.run_ctl("lab-adpf", "on")
+        self.assertEqual(0, code)
+        self.assertEqual("sampling", out["state"])
+        self.assertEqual({"action": "on"}, self.calls("lab-adpf")[0]["request"])
+
     def test_guest_request_and_check(self):
         self.configure({"guest": {"ok": True, "exitCode": 3, "stdout": {"text": ""}, "stderr": {"text": "nope"}}})
         code, out = self.run_ctl("guest", "--timeout", "7", "--env", "A=1", "--check", "--", "xprop", "-root")
@@ -455,6 +495,35 @@ class DroiddeckctlTest(FakeAdbTest):
         self.assertEqual(ctl.pacing_summary(TIMESTATS_SPLIT, "com.droiddeck.launcher"), summary)
         self.assertEqual(1800, summary["frames"])
 
+    def test_pacing_compares_with_target_even_when_cadence_is_regular(self):
+        text = timestats_record("droiddeck_wayland_game#7", 401, {25: 400}, 120)
+        summary = ctl.pacing_summary(text, target_fps=60)
+        self.assertEqual(0, summary["offCadence"])
+        self.assertEqual(400, summary["lateIntervals"])
+        self.assertEqual(0, summary["onTargetPercent"])
+
+    def test_pacing_keeps_outliers_and_fractional_periods(self):
+        stats = ctl.interval_summary({350: 1, 8: 1, 16: 50, 17: 44, 25: 4}, 60)
+        self.assertEqual({"intervals": 100, "p95Ms": 17, "p99Ms": 25, "maxBucketMs": 350,
+                          "earlyIntervals": 1, "lateIntervals": 5, "targetFps": 60,
+                          "onTargetPercent": 94.0}, stats)
+        self.assertIsNone(ctl.interval_summary({}, 60)["onTargetPercent"])
+        self.assertIsNone(ctl.interval_summary({})["p99Ms"])
+
+    def test_long_capture_never_rounds_one_miss_to_perfect_cadence(self):
+        text = timestats_record("droiddeck_wayland_game#7", 36001, {16: 35999, 33: 1}, 60)
+        summary = ctl.pacing_summary(text, target_fps=60)
+        self.assertAlmostEqual(100 / 36000, summary["offCadencePercent"])
+        self.assertAlmostEqual(100 - 100 / 36000, summary["onTargetPercent"])
+        self.assertEqual(100, ctl.interval_summary({16: 36000}, 60)["onTargetPercent"])
+        self.assertIsNone(ctl.interval_percent(0, 0, 1))
+
+    def test_pacing_rejects_nonpositive_target_before_capture(self):
+        self.configure({})
+        code, out = self.run_ctl("pacing", "--target-fps", "0")
+        self.assertEqual(2, code)
+        self.assertEqual("INVALID_REQUEST", out["error"]["code"])
+
     def test_pacing_falls_back_to_the_sessions_surfaceview(self):
         summary = ctl.pacing_summary(TIMESTATS_SURFACEVIEW, "com.droiddeck.launcher")
         self.assertEqual(1, len(summary["layers"]))
@@ -462,15 +531,128 @@ class DroiddeckctlTest(FakeAdbTest):
         self.assertEqual(1800, summary["frames"])
         self.assertEqual(3, summary["offCadence"])
 
+    def test_pacing_and_wait_frames_cannot_clear_another_capture(self):
+        with ctl.timestats_lock("fake-1"), unittest.mock.patch.object(ctl, "run_adb") as adb:
+            with self.assertRaisesRegex(ctl.ControlError, "Cannot lock"):
+                ctl.pacing("adb", "fake-1", 1)
+            with self.assertRaisesRegex(ctl.ControlError, "Cannot lock"):
+                ctl.wait_frames("adb", "fake-1", 1, 1, "other layer")
+            adb.assert_not_called()
+            with ctl.timestats_lock("fake-2"):
+                pass
+        with ctl.timestats_lock("fake-1"):
+            pass
+
     def test_pacing_captures_then_turns_timestats_off(self):
         self.configure({}, timestats=TIMESTATS_SURFACEVIEW)
         with unittest.mock.patch.object(ctl.time, "sleep"):
-            code, out = self.run_ctl("pacing", "--seconds", "1")
+            code, out = self.run_ctl("pacing", "--seconds", "1", "--target-fps", "60")
         self.assertEqual(0, code)
+        self.assertEqual(60, out["targetFps"])
         self.assertEqual("pacing", out["command"])
         self.assertIn("fpsOnScreen", out)
         sf = [c["args"][3:] for c in self.calls() if c["args"][:3] == ["shell", "dumpsys", "SurfaceFlinger"]]
         self.assertEqual([["--timestats", "-clear", "-enable"], ["--timestats", "-dump"], ["--timestats", "-disable"]], sf)
+
+    def sample_presents(self, *snapshots, target_fps=None, periods=None, series=False):
+        results = [b"RequestedLayerState{droiddeck_wayland_game#27 parentId=20 z=1}\n"]
+        for index, snapshot in enumerate(snapshots):
+            rows = "".join(f"1 {round(ms * 1000000)} 3\n" for ms in snapshot)
+            period = periods[index] if periods is not None else 8333333
+            results.append(f"{period}\n{rows}1 {2**63 - 1} 3\n".encode())
+        replies = [ctl.subprocess.CompletedProcess([], 0, stdout=data) for data in results]
+        with unittest.mock.patch.object(ctl, "run_adb", side_effect=replies), \
+             unittest.mock.patch.object(ctl.time, "sleep"), \
+             unittest.mock.patch.object(ctl.time, "monotonic", side_effect=range(len(snapshots) + 1)):
+            return ctl.game_presents("adb", "fake-1", len(snapshots), target_fps, series)
+
+    def test_present_series_preserves_order_and_marks_discontinuities(self):
+        result = self.sample_presents([10], [10, 20, 70, 80], [400, 433.333333],
+                                      [433.333333, 450], target_fps=30, series=True)
+        self.assertEqual([50000000, 10000000, 33333333, 16666667], result["intervalsNs"])
+        self.assertEqual([2], result["gapOffsets"])
+        self.assertEqual(450000000, result["lastPresentNs"])
+        self.assertEqual([None] * 4, result["readyToPresentNs"])
+        self.assertEqual(1, result["historyGaps"])
+        self.assertEqual(16.667, result["p50Ms"])
+        self.assertEqual(25.0, result["onTargetPercent"])
+
+    def test_series_excludes_unavailable_or_ambiguous_ready_stamps(self):
+        replies = [b"droiddeck_wayland_game#27\n", b"100\n0 100 90\n",
+                   b"100\n0 100 90\n0 200 180\n0 300 0\n0 400 401\n0 500 450\n0 500 470\n0 600 570\n"]
+        completed = [ctl.subprocess.CompletedProcess([], 0, stdout=data) for data in replies]
+        with unittest.mock.patch.object(ctl, "run_adb", side_effect=completed), \
+             unittest.mock.patch.object(ctl.time, "sleep"), \
+             unittest.mock.patch.object(ctl.time, "monotonic", side_effect=[0, 1, 2]):
+            result = ctl.game_presents("adb", "fake-1", 2, present_series=True)
+        self.assertEqual([None, None, None, 30], result["readyToPresentNs"])
+
+    def test_series_anchor_excludes_startup_samples(self):
+        result = self.sample_presents([10, 30], [30], [30, 75, 91, 117], [117], series=True)
+        self.assertEqual([], result["gapOffsets"])
+        self.assertEqual(117000000, result["lastPresentNs"])
+        self.assertEqual(75000000, result["lastPresentNs"] - sum(result["intervalsNs"]))
+
+    def test_present_series_implies_sampling(self):
+        with self.assertRaisesRegex(ctl.ControlError, "cannot be combined"):
+            ctl.pacing("adb", "fake-1", 1, layer="StatusBar", present_series=True)
+
+    def test_pacing_samples_only_new_intervals_including_stalls_across_snapshots(self):
+        result = self.sample_presents([0, 10, 1010], [10, 1010], [1010, 2010, 2027],
+                                      [2027, 2810, 2827, 2827, 2890])
+        self.assertEqual(dict(layer="droiddeck_wayland_game#27", intervals=4, historyGaps=0,
+                              refreshPeriodsNs=[8333333],
+                              p50Ms=17, p95Ms=783, p99Ms=783,
+                              maxMs=783, over50Ms=2, over100Ms=1), result)
+
+    def test_sample_target_uses_timestamps_before_histogram_rounding(self):
+        result = self.sample_presents([10], [10, 20, 53.333333, 88.055555], [88.055555, 115.833333],
+                                      target_fps=30, periods=[8333333, 6944444, 6944444])
+        self.assertEqual([6944444, 8333333], result["refreshPeriodsNs"])
+        self.assertEqual(3, result["intervals"])
+        self.assertEqual(30, result["targetFps"])
+        self.assertEqual(1, result["earlyIntervals"])
+        self.assertEqual(1, result["lateIntervals"])
+        self.assertEqual(33.33, result["onTargetPercent"])
+
+    def test_sample_target_includes_exact_tolerance_and_ignores_invalid_periods(self):
+        result = self.sample_presents([10], [10, 20, 39, 60], [60, 81.000001],
+                                      target_fps=50, periods=["unknown", 0, 2**63 - 1])
+        self.assertEqual([], result["refreshPeriodsNs"])
+        self.assertEqual(0, result["earlyIntervals"])
+        self.assertEqual(1, result["lateIntervals"])
+        self.assertEqual(66.67, result["onTargetPercent"])
+
+    def test_pacing_sample_percentiles_use_unbinned_timestamps(self):
+        times = [10, 20]
+        for delta in [200] + [41.667] * 4 + [33.333] * 45 + [25] * 50:
+            times.append(times[-1] + delta)
+        result = self.sample_presents([10], times)
+        self.assertEqual(100, result["intervals"])
+        self.assertEqual(25, result["p50Ms"])
+        self.assertEqual(33.333, result["p95Ms"])
+        self.assertEqual(41.667, result["p99Ms"])
+        self.assertEqual(200, result["maxMs"])
+
+    def test_pacing_marks_missing_history_without_counting_a_fake_stall(self):
+        result = self.sample_presents([10], [10, 27, 43], [1000, 1017], [1017, 1033])
+        self.assertEqual(1, result["historyGaps"])
+        self.assertEqual(3, result["intervals"])
+        self.assertEqual(17, result["maxMs"])
+
+    def test_pacing_rejects_missing_or_stale_timestamps(self):
+        with self.assertRaisesRegex(ctl.ControlError, "No presentation"):
+            self.sample_presents([10], [0])
+        with self.assertRaisesRegex(ctl.ControlError, "Too few"):
+            self.sample_presents([10], [10, 26])
+        with self.assertRaisesRegex(ctl.ControlError, "history changed"):
+            self.sample_presents([100], [55, 200])
+
+    def test_pacing_rejects_other_layers_before_sampling(self):
+        with unittest.mock.patch.object(ctl, "run_adb") as adb:
+            with self.assertRaisesRegex(ctl.ControlError, "cannot be combined"):
+                ctl.pacing("adb", "fake-1", 1, layer="StatusBar", sample_presents=True)
+            adb.assert_not_called()
 
     def test_pacing_without_a_session_on_screen_exits_4(self):
         self.configure({}, timestats="SurfaceFlinger TimeStats:\n" + timestats_record("StatusBar#1", 3, {16: 2}, 60))

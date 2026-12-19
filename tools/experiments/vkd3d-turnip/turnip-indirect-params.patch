@@ -1,0 +1,25 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9344,7 +9344,12 @@
+       }
+    }
+
+-   uint32_t vs_params_size = 0;
++   /* This UBO state replaces the empty state that invalidated VS
++    * constants after a direct draw. Keep that invalidation in the IB.
++    */
++   const bool refresh = cmd->device->physical_device->info->chip == A8XX &&
++                        !ir3_a850_draw_param_sysvals && indirect && need_ubo && offset;
++   uint32_t vs_params_size = refresh ? 2 : 0;
+    if (!indirect)
+       vs_params_size += 3; /* VFD regs (3) */
+    if (offset) {
+@@ -9361,6 +9366,8 @@
+       return;
+    }
+
++   if (refresh)
++      tu_cs_emit_regs(&cs, SP_UPDATE_CNTL(A8XX, .vs_state = true));
+    if (!indirect) {
+       tu_cs_emit_regs(&cs,
+                       A6XX_VFD_INDEX_OFFSET(vertex_offset),

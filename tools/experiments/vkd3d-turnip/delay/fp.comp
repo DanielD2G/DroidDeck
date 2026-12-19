@@ -1,0 +1,16 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set=0, binding=0, std430) buffer Data { uint values[]; } buf;
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  precise float x = float(buf.values[i] & 65535u);
+  x = abs(x - 32768.0);
+  x = abs(x - 16384.0);
+  x = abs(x - 8192.0);
+  x = abs(x - 4096.0);
+  x = abs(x - 2048.0);
+  x = abs(x - 1024.0);
+  x = abs(x - 512.0);
+  x = abs(x - 256.0);
+  buf.values[i] = floatBitsToUint(x);
+}

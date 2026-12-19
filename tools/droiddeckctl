@@ -20,10 +20,12 @@ import time
 import uuid
 import zipfile
 import zlib
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from adb_device import DeviceResolutionError, devices as adb_devices, resolve_serial
+from adb_device import DeviceResolutionError, resolve_serial
+import device_reservation as leases
 from proot_profile import report as proot_profile_report
 
 
@@ -408,7 +410,39 @@ def record(adb: str, serial: str, path: str, seconds: float, display: int | None
     return {"ok": True, "command": "record", "path": str(destination), "seconds": seconds, "display": display}
 
 
-def pacing_summary(text: str, package: str = PACKAGE, layer: str | None = None) -> dict:
+def interval_percent(part: int, total: int, digits: int) -> float | None:
+    if not total:
+        return None
+    value = 100.0 * part / total
+    rounded = round(value, digits)
+    # A single missed refresh in a long capture can otherwise look like a perfect run.
+    return value if 0 < part < total and rounded in (0, 100) else rounded
+
+
+def interval_summary(histogram: dict[int, int], target_fps: int | None = None) -> dict:
+    count = sum(histogram.values())
+    buckets = sorted(histogram)
+
+    def percentile(p: int) -> int | None:
+        seen = 0
+        for ms in buckets:
+            seen += histogram[ms]
+            if seen * 100 >= count * p:
+                return ms
+        return None
+
+    result = {"intervals": count, "p95Ms": percentile(95), "p99Ms": percentile(99),
+              "maxBucketMs": buckets[-1] if buckets else None}
+    if target_fps is not None:
+        # SurfaceFlinger buckets can straddle a fractional frame period, e.g. 16 and 17 ms.
+        early = sum(n for ms, n in histogram.items() if (ms + 1) * target_fps < 1000)
+        late = sum(n for ms, n in histogram.items() if (ms - 1) * target_fps > 1000)
+        result.update(targetFps=target_fps, earlyIntervals=early, lateIntervals=late,
+                      onTargetPercent=interval_percent(count - early - late, count, 2))
+    return result
+
+
+def pacing_summary(text: str, package: str = PACKAGE, layer: str | None = None, target_fps: int | None = None) -> dict:
     text = text.replace("\r\n", "\n")
     records = {"game": [], "surface": []}
     for part in re.split(r"^displayRefreshRate = ", text, flags=re.M)[1:]:
@@ -445,36 +479,163 @@ def pacing_summary(text: str, package: str = PACKAGE, layer: str | None = None) 
         "presentToPresentMs": {str(ms): histogram[ms] for ms in sorted(histogram)},
         "cadenceMs": cadence,
         "offCadence": off,
-        "offCadencePercent": round(100.0 * off / intervals, 1) if intervals else None,
+        "offCadencePercent": interval_percent(off, intervals, 1),
+        **interval_summary(histogram, target_fps),
     }
 
 
-def pacing(adb: str, serial: str, seconds: float, layer: str | None = None) -> dict:
-    seconds = max(1.0, min(600.0, seconds))
-    timestats = ("shell", "dumpsys", "SurfaceFlinger", "--timestats")
+@contextmanager
+def timestats_lock(serial: str):
+    # SurfaceFlinger has one set of counters per device, shared by all layers and packages.
+    name = "timestats-" + hashlib.sha256(serial.encode()).hexdigest() + ".lock"
+    path = Path(tempfile.gettempdir()) / "droiddeckctl" / name
     try:
-        enabled = run_adb(adb, serial, *timestats, "-clear", "-enable")
-    except ControlError as exc:
-        raise ControlError(str(exc), "PACING_FAILED") from exc
-    if enabled.returncode != 0:
-        raise ControlError("could not enable SurfaceFlinger timestats", "PACING_FAILED")
-    started = time.monotonic()
-    try:
-        time.sleep(seconds)
-        dump = run_adb(adb, serial, *timestats, "-dump", timeout=60)
-        elapsed = time.monotonic() - started
-    except ControlError as exc:
-        raise ControlError(str(exc), "PACING_FAILED") from exc
-    finally:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = path.open("a+b")
+    except OSError as exc:
+        raise ControlError(str(exc), "FILE_IO") from exc
+    with lock:
         try:
-            disabled = run_adb(adb, serial, *timestats, "-disable").returncode == 0
-        except ControlError:
-            disabled = False
-    if dump.returncode != 0:
-        raise ControlError(dump.stderr.decode(errors="replace").strip() or "timestats dump failed", "PACING_FAILED")
-    if not disabled:
-        raise ControlError("could not turn SurfaceFlinger timestats off", "PACING_FAILED")
-    summary = pacing_summary(dump.stdout.decode(errors="replace"), layer=layer)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ControlError(f"Cannot lock SurfaceFlinger counters for {serial}. "
+                               f"Check for another pacing or wait frames capture ({exc})", "PACING_FAILED") from exc
+        yield
+
+
+@contextmanager
+def timestats_capture(adb: str, serial: str):
+    def command(*flags: str) -> bytes:
+        try:
+            result = run_adb(adb, serial, "shell", "dumpsys", "SurfaceFlinger", "--timestats", *flags, timeout=60)
+        except ControlError as exc:
+            raise ControlError(str(exc), "PACING_FAILED") from exc
+        if result.returncode:
+            message = result.stderr.decode(errors="replace").strip() or f"timestats {flags[-1]} failed"
+            raise ControlError(message, "PACING_FAILED")
+        return result.stdout
+
+    with timestats_lock(serial):
+        command("-clear", "-enable")
+        try:
+            yield lambda: command("-dump").decode(errors="replace")
+        finally:
+            try:
+                command("-disable")
+            except ControlError as exc:
+                raise ControlError("could not turn SurfaceFlinger timestats off", "PACING_FAILED") from exc
+
+
+def game_presents(adb: str, serial: str, seconds: float, target_fps: int | None = None,
+                  present_series: bool = False) -> dict:
+    def read(*args: str) -> list[str]:
+        result = run_adb(adb, serial, "shell", "dumpsys", "SurfaceFlinger", *args)
+        if result.returncode:
+            raise ControlError("Cannot read SurfaceFlinger presentation timestamps", "PACING_FAILED")
+        return result.stdout.decode(errors="replace").splitlines()
+
+    names = re.findall(r"\bdroiddeck_wayland_game#\d+\b", "\n".join(read("--list")))
+    if len(names) != 1:
+        raise ControlError("--sample-presents needs one active Wayland game layer", "PACING_FAILED")
+
+    periods = set()
+    ready = {}
+    endpoints = []
+
+    def timestamps() -> list[int]:
+        values = set()
+        rows = read("--latency", names[0])
+        period = rows[0].strip() if rows else ""
+        if period.isdigit() and 0 < int(period) < 2**63 - 1:
+            periods.add(int(period))
+        for row in rows[1:]:
+            fields = row.split()
+            if len(fields) == 3 and fields[1].isdigit():
+                ns = int(fields[1])
+                if 0 < ns < 2**63 - 1:
+                    values.add(ns)
+                    if present_series and fields[2].isdigit():
+                        stamp = int(fields[2])
+                        if 0 < stamp <= ns:
+                            ready[ns] = stamp if ready.get(ns, stamp) == stamp else None
+        if not values:
+            raise ControlError(f"No presentation timestamps for {names[0]}", "PACING_FAILED")
+        return sorted(values)
+
+    # Anchor the ring before counting. Never bridge two snapshots that lost their overlap.
+    anchor = previous = timestamps()[-1]
+    started = False
+    gap_offsets = []
+    intervals = []
+    end = time.monotonic() + seconds
+    while (remaining := end - time.monotonic()) > 0:
+        time.sleep(min(0.4, remaining))
+        current = timestamps()
+        if previous in current:
+            current = current[current.index(previous):]
+            if not started:
+                current = current[1:]
+        else:
+            gap_offsets.append(len(intervals))
+            if current[0] <= previous:
+                raise ControlError("Presentation history changed during capture", "PACING_FAILED")
+        if present_series:
+            endpoints.extend(current[1:])
+        intervals.extend(b - a for a, b in zip(current, current[1:]))
+        if current:
+            started = True
+            previous = current[-1]
+    if not intervals:
+        raise ControlError("Too few new presentations for an interval", "NO_FRAMES")
+    series = intervals.copy() if present_series else None
+    intervals.sort()
+
+    def percentile_ms(p: int) -> float:
+        return round(intervals[(p * len(intervals) - 1) // 100] / 1e6, 3)
+
+    result = {"layer": names[0], "intervals": len(intervals), "historyGaps": len(gap_offsets),
+              "refreshPeriodsNs": sorted(periods),
+              "p50Ms": percentile_ms(50), "p95Ms": percentile_ms(95), "p99Ms": percentile_ms(99),
+              "maxMs": round(intervals[-1] / 1e6, 3),
+              "over50Ms": sum(ns > 50_000_000 for ns in intervals),
+              "over100Ms": sum(ns > 100_000_000 for ns in intervals)}
+    if present_series:
+        lead = [ns - ready[ns] if (ready.get(ns) or 0) > anchor else None for ns in endpoints]
+        result.update(intervalsNs=series, gapOffsets=gap_offsets, lastPresentNs=previous, readyToPresentNs=lead)
+    if target_fps is not None:
+        early = sum((ns + 1_000_000) * target_fps < 1_000_000_000 for ns in intervals)
+        late = sum((ns - 1_000_000) * target_fps > 1_000_000_000 for ns in intervals)
+        result.update(targetFps=target_fps, earlyIntervals=early, lateIntervals=late,
+                      onTargetPercent=interval_percent(len(intervals) - early - late, len(intervals), 2))
+    return result
+
+
+def pacing(adb: str, serial: str, seconds: float, layer: str | None = None, target_fps: int | None = None,
+           sample_presents: bool = False, present_series: bool = False) -> dict:
+    sample_presents = sample_presents or present_series
+    if sample_presents and layer is not None:
+        raise ControlError("--sample-presents cannot be combined with --layer", "INVALID_REQUEST")
+    if target_fps is not None and target_fps <= 0:
+        raise ControlError("--target-fps must be positive", "INVALID_REQUEST")
+    seconds = max(1.0, min(600.0, seconds))
+    with timestats_capture(adb, serial) as dump:
+        started = time.monotonic()
+        if sample_presents:
+            presents = game_presents(adb, serial, seconds, target_fps, present_series)
+        else:
+            time.sleep(seconds)
+        text = dump()
+        elapsed = time.monotonic() - started
+    summary = pacing_summary(text, layer=layer, target_fps=target_fps)
+    if sample_presents:
+        if summary["layers"] != ["droiddeck_wayland_game"]:
+            raise ControlError("No Wayland game histogram to match timestamps", "PACING_FAILED")
+        summary["sampledPresents"] = presents
     if not summary["layers"] or not summary["frames"]:
         if layer is not None:
             raise ControlError(f"No layer containing {layer!r} drew during the capture; list layers with "
@@ -1093,6 +1254,7 @@ def xr_capture(adb: str, serial: str, destination: Path, timeout: float) -> dict
 
 
 FRONT_END = "com.droiddeck.launcher.FrontEndActivity"
+SESSION_ACTIVITY = "com.droiddeck.launcher.SessionActivity"
 
 
 def screen_digest(adb: str, serial: str, physical: str | None) -> str:
@@ -1143,15 +1305,10 @@ def with_screen_change(adb: str, serial: str, args: argparse.Namespace, act) -> 
 
 def wait_frames(adb: str, serial: str, count: int, timeout: float, layer: str | None) -> dict:
     """Until the session's game layer (or any layer containing `layer`) has put `count` frames on screen."""
-    timestats = ("shell", "dumpsys", "SurfaceFlinger", "--timestats")
-    if run_adb(adb, serial, *timestats, "-clear", "-enable").returncode != 0:
-        raise ControlError("could not enable SurfaceFlinger timestats", "PACING_FAILED")
-    started = time.monotonic()
-    frames = 0
-    try:
+    with timestats_capture(adb, serial) as dump:
+        started = time.monotonic()
         while True:
-            dump = run_adb(adb, serial, *timestats, "-dump", timeout=60)
-            summary = pacing_summary(dump.stdout.decode(errors="replace"), layer=layer)
+            summary = pacing_summary(dump(), layer=layer)
             frames = summary["frames"]
             if frames >= count:
                 elapsed = time.monotonic() - started
@@ -1160,8 +1317,6 @@ def wait_frames(adb: str, serial: str, count: int, timeout: float, layer: str | 
             if time.monotonic() - started >= timeout:
                 raise ControlError(f"Only {frames} of {count} frames reached the screen within {timeout:g} s", "TIMEOUT")
             wait_sleep(1.0)
-    finally:
-        run_adb(adb, serial, *timestats, "-disable")
 
 
 def ui_dump(adb: str, serial: str, everything: bool = False) -> dict:
@@ -1242,12 +1397,46 @@ def android_key(name: str) -> str:
     return key if key.startswith("KEYCODE_") else "KEYCODE_" + key
 
 
+def session_on_top(adb: str, serial: str, timeout: float = 5.0) -> bool:
+    """Whether SessionActivity becomes the top resumed activity within [timeout] seconds."""
+    deadline = time.monotonic() + timeout
+    while True:
+        result = run_adb(adb, serial, "shell", "dumpsys activity activities | grep topResumedActivity")
+        top = result.stdout.decode(errors="replace").strip().splitlines()
+        component = re.search(r"\s([\w.]+)/([\w.$]+)", top[0]) if top else None
+        if component:
+            package, activity = component.groups()
+            if package == PACKAGE and (package + activity if activity.startswith(".") else activity) == SESSION_ACTIVITY:
+                return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+
+
 def app_control(adb: str, serial: str, op: str) -> dict:
-    def front() -> None:
+    def open_launcher() -> None:
         result = run_adb(adb, serial, "shell", "am", "start", "-W", "-n", f"{PACKAGE}/{FRONT_END}", timeout=60)
         output = (result.stdout + result.stderr).decode(errors="replace")
         if result.returncode != 0 or "Error" in output:
             raise ControlError(output.strip() or "The launcher did not open", "ACTIVITY_START_FAILED")
+
+    def front() -> None:
+        session = (provider_call(adb, serial, "state").get("session") or {}) if op == "front" else {}
+        if session.get("running") and not session.get("suspended"):
+            # A running session comes back to the front (as Play does); starting the launcher would cover it.
+            # Android can block the app's own start while another app is in front, so check it landed, and
+            # retry once with DroidDeck visible (a shell start of the launcher is not blocked).
+            for attempt in range(2):
+                if not provider_call(adb, serial, "resume").get("front"):
+                    break
+                if session_on_top(adb, serial):
+                    return
+                if attempt == 0:
+                    open_launcher()
+            else:
+                raise ControlError("The session did not come to the front", "SESSION_NOT_FRONT")
+        # No session, or a suspended one: resuming it only thaws it, so open the launcher as before.
+        open_launcher()
 
     if op in ("stop", "restart"):
         run_adb(adb, serial, "shell", "am", "force-stop", PACKAGE)
@@ -1455,6 +1644,11 @@ def steam(adb: str, serial: str, op: str) -> dict:
 
 def execute(args: argparse.Namespace, adb: str, serial: str) -> dict:
     command = args.command
+    if command == "reservation":
+        return {"ok": True, "reservation": leases.public(*leases.snapshot(adb, serial)[1:])}
+    if command in ("release", "hold", "hide"):
+        status = leases.guard(adb, serial, PACKAGE, command, getattr(args, "minutes", 0) * 60)
+        return {"ok": True, "reservation": status}
     if command == 'xr-frame':
         return xr_capture(adb, serial, Path(args.path), args.timeout)
 
@@ -1613,6 +1807,9 @@ def execute(args: argparse.Namespace, adb: str, serial: str) -> dict:
                                f"{(response.get('stderr') or {}).get('text', '')[-400:]}", "GUEST_EXIT")
         return add_serial(response, serial)
 
+    if command == "lab-adpf":
+        response = provider_call(adb, serial, command, request={"action": args.action})
+        return add_serial(checked(response, "ADPF_FAILED"), serial)
     if command == "native":
         argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
         if not argv:
@@ -1745,6 +1942,43 @@ def execute(args: argparse.Namespace, adb: str, serial: str) -> dict:
         return add_serial(checked(provider_call(adb, serial, "override", request={"name": args.name}),
                                   "OVERRIDE_FAILED"), serial)
 
+    if command == "companion":
+        op = args.companion_op or "list"
+        if op == "push":
+            access = require_commands(adb, serial)
+            source = Path(args.path).expanduser()
+            with tempfile.TemporaryDirectory() as tmp:
+                if source.is_dir():
+                    if not (source / "companion.json").is_file():
+                        raise ControlError(f"{source} has no companion.json", "FILE_IO")
+                    archive = Path(tmp) / "package.ddcompanion"
+                    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as out:
+                        for file in sorted(source.rglob("*")):
+                            if file.is_file() and not any(part.startswith(".") for part in file.relative_to(source).parts):
+                                out.write(file, file.relative_to(source).as_posix())
+                elif source.is_file():
+                    archive = source
+                else:
+                    raise ControlError(f"No such file or folder: {source}", "FILE_IO")
+                name = "companion-push.ddcompanion"
+                inbox = access["inbox"]
+                run_adb(adb, serial, "shell", "mkdir", "-p", inbox)
+                pushed = run_adb(adb, serial, "push", str(archive), f"{inbox}/{name}", timeout=300)
+                if pushed.returncode != 0:
+                    raise ControlError(pushed.stderr.decode(errors="replace").strip() or "adb push failed", "PUSH_FAILED")
+            request = {"op": "import", "name": name}
+            if args.app:
+                request["appId"] = args.app
+        elif op == "enable":
+            request = {"op": "enable", "id": args.id, "appId": args.app}
+        elif op == "disable":
+            request = {"op": "disable", "appId": args.app}
+        elif op == "remove":
+            request = {"op": "remove", "id": args.id}
+        else:
+            request = {"op": "list"}
+        return add_serial(checked(provider_call(adb, serial, "companion", request=request, timeout=300), "COMPANION_FAILED"), serial)
+
     if command == "prefs":
         if args.prefs_op == "set":
             return add_serial(prefs_set(adb, serial, args), serial)
@@ -1862,7 +2096,8 @@ def execute(args: argparse.Namespace, adb: str, serial: str) -> dict:
         return add_serial(record(adb, serial, path, args.seconds, display), serial)
 
     if command == "pacing":
-        return add_serial(pacing(adb, serial, args.seconds, args.layer), serial)
+        return add_serial(pacing(adb, serial, args.seconds, args.layer, args.target_fps,
+                                 args.sample_presents, args.present_series), serial)
 
     if command == "thermal":
         return add_serial(thermal(adb, serial), serial)
@@ -1910,12 +2145,15 @@ def add_change_arguments(op: argparse.ArgumentParser) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--new-work-seconds", type=int, metavar="N",
+                        help="require time for a bounded state or adb shell command and decline handoffs")
     parser.add_argument("--adb", help="adb executable (defaults to ADB, PATH, or the Android SDK)")
     parser.add_argument("--serial", help="ADB serial, or part of a model name such as Retroid; defaults to ADB_SERIAL "
                                          "or ANDROID_SERIAL, else the only connected device (see devices)")
     commands = parser.add_subparsers(dest="command", required=True)
 
     commands.add_parser("devices", help="connected devices, each once with every ADB transport that reaches it")
+    leases.add_commands(commands)
 
     state = commands.add_parser("state", help="print machine-readable session state")
     state.add_argument("--json", action="store_true", help="accepted for explicit machine-readable usage")
@@ -1953,7 +2191,7 @@ def build_parser() -> argparse.ArgumentParser:
                                             "(start steam --restore brings it back)")
     save.add_argument("--timeout", type=float, default=600)
     save.add_argument("--artifact-timeout", type=float, default=300)
-    commands.add_parser("resume", help="resume a suspended session")
+    commands.add_parser("resume", help="resume a suspended session, or bring a running one back to the front")
 
     launch = commands.add_parser("launch", help="launch a Steam game in the running Steam session, or any library game with --game")
     launch.add_argument("app_id", type=int, nargs="?")
@@ -1990,6 +2228,8 @@ def build_parser() -> argparse.ArgumentParser:
     guest.add_argument("--check", action="store_true", help="fail unless the command exits 0")
     guest.add_argument("argv", nargs=argparse.REMAINDER)
 
+    adpf = commands.add_parser("lab-adpf", help="control temporary game thread hints on a lab build")
+    adpf.add_argument("action", choices=["on", "off", "status"])
     native = commands.add_parser("native", help="run a command in the rootfs without proot (debugging tools)")
     native.add_argument("--timeout", type=float, default=30)
     native.add_argument("--env", action="append", metavar="KEY=VALUE")
@@ -2179,6 +2419,20 @@ def build_parser() -> argparse.ArgumentParser:
     override.add_argument("name", help="the program name, e.g. gamescope")
     override.add_argument("path", help="the local file to push")
 
+    companion = commands.add_parser("companion", help="bottom-screen companion packages (debugging tools)")
+    companion_ops = companion.add_subparsers(dest="companion_op")
+    companion_ops.add_parser("list")
+    companion_push = companion_ops.add_parser("push", help="install a package folder or .ddcompanion zip, replacing the same id")
+    companion_push.add_argument("path")
+    companion_push.add_argument("--app", type=int, help="also turn it on for this Steam app id")
+    companion_enable = companion_ops.add_parser("enable")
+    companion_enable.add_argument("id")
+    companion_enable.add_argument("app", type=int)
+    companion_disable = companion_ops.add_parser("disable")
+    companion_disable.add_argument("app", type=int)
+    companion_remove = companion_ops.add_parser("remove")
+    companion_remove.add_argument("id")
+
     prefs = commands.add_parser("prefs", help="the app's preferences (debugging tools)")
     prefs_ops = prefs.add_subparsers(dest="prefs_op", required=True)
     prefs_get = prefs_ops.add_parser("get")
@@ -2242,6 +2496,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     pace = commands.add_parser("pacing", help="frames that reached the screen and their intervals (SurfaceFlinger)")
     pace.add_argument("--seconds", type=float, default=30)
+    pace.add_argument("--target-fps", type=int, help="compare intervals with this frame rate (±1 ms)")
+    pace.add_argument("--sample-presents", action="store_true", help="also sample Wayland game presentation timestamps for stalls")
+    pace.add_argument("--present-series", action="store_true", help="include ordered intervals in ns (implies --sample-presents)")
     pace.add_argument("--layer", help="any SurfaceFlinger layer whose name contains this (default DroidDeck's game layer)")
 
     commands.add_parser("thermal", help="battery temperature, thermal status and CPU frequency caps")
@@ -2254,7 +2511,7 @@ def build_parser() -> argparse.ArgumentParser:
 EXIT_ADB = {"ADB_NOT_FOUND", "ADB_FAILED", "INVALID_PROVIDER_RESPONSE", "UINPUT_UNAVAILABLE", "NO_VIEWPORT", "UINPUT_FAILED",
             "DEVICE_RESOLUTION_FAILED"}
 EXIT_SESSION = {
-    "SESSION_ACTIVE", "NO_ACTIVE_SESSION", "SESSION_NOT_SUSPENDED", "SESSION_FAILED", "GUEST_EXIT",
+    "SESSION_ACTIVE", "NO_ACTIVE_SESSION", "SESSION_NOT_SUSPENDED", "SESSION_NOT_FRONT", "SESSION_FAILED", "GUEST_EXIT",
     "GUEST_START_FAILED", "RUNTIME_INSTALL_FAILED", "DESKTOP_INSTALL_FAILED", "ACTIVITY_START_FAILED",
     "NO_STEAM_SESSION", "SESSION_NOT_READY", "AGENT_UNAVAILABLE", "LAUNCH_REJECTED", "NO_PAD", "NO_FRAMES",
     "NO_SESSION_WINDOW",
@@ -2286,6 +2543,13 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     serial = None
     try:
+        budget = args.new_work_seconds
+        if budget is not None:
+            if budget < 1 or (args.command == "state" and budget < 60):
+                raise ControlError("Expected a positive time budget (at least 60 s for state)", "INVALID_ARGUMENTS")
+            if args.command != "state" and not (args.command == "adb" and args.arguments[:1] == ["shell"]
+                                                and len(args.arguments) > 1):
+                raise ControlError("Time budgets support state and noninteractive adb shell", "INVALID_ARGUMENTS")
         if not PACKAGE_NAME.fullmatch(PACKAGE):
             raise ControlError(f"DROIDDECK_PACKAGE is not an Android package name: {PACKAGE!r}", "INVALID_REQUEST")
         if args.command == "proot-profile" and args.profile_op == "report":
@@ -2299,12 +2563,35 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         adb = adb_path(args.adb)
         if args.command == "devices":
-            print(json.dumps({"ok": True, "command": "devices", "devices": adb_devices(adb)}, indent=2, sort_keys=True))
-            return 0
-        serial = resolve_serial(adb, args.serial, log=True)
-        result = execute(args, adb, serial)
+            result = {"ok": True, "command": "devices", "devices": leases.fleet(adb)}
+        elif args.command == "reserve":
+            result = {"ok": True, **leases.reserve(adb, args, PACKAGE)}
+        else:
+            serial = resolve_serial(adb, args.serial, log=True)
+            if budget is not None:
+                if args.command == "adb":
+                    return leases.bounded_shell(adb, serial, " ".join(args.arguments[1:]), budget).returncode
+                command = f"content call --uri {AUTHORITY} --method state"
+                reply = leases.bounded_shell(adb, serial, command, budget, capture=True)
+                if reply.returncode:
+                    raise ControlError("Bounded state query failed", "ADB_FAILED")
+                response = _content_result(reply.stdout.decode(errors="replace"))
+                result = add_serial(checked(response, "STATE_FAILED"), serial)
+            elif args.command in ("reservation", "release", "hold", "hide", "displays", "thermal", "screenshot"):
+                result = execute(args, adb, serial)
+            else:
+                with leases.working(adb, serial, PACKAGE):
+                    if args.command == "adb":
+                        return subprocess.call([adb, "-s", serial, *args.arguments])
+                    if args.command == "install":
+                        return subprocess.call([adb, "-s", serial, "install", "-r", "--no-incremental", args.apk])
+                    result = execute(args, adb, serial)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
+    except leases.UnconfirmedClaim as exc:
+        print(json.dumps({"ok": False, "deviceSerial": exc.serial, "lease": exc.token,
+                          "error": {"code": exc.code, "message": str(exc)}}))
+        return 3
     except (ControlError, DeviceResolutionError) as exc:
         error = {"code": getattr(exc, "code", "DEVICE_RESOLUTION_FAILED"), "message": str(exc)}
         code = exit_code(exc)

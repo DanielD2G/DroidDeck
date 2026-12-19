@@ -1,0 +1,42 @@
+--- a/src/freedreno/ir3/ir3_nir_opt_preamble.c
++++ b/src/freedreno/ir3/ir3_nir_opt_preamble.c
+@@ -294,9 +294,9 @@
+        !ir3_bindless_resource(load->src[0]))
+       return false;
+ 
+-   /* The descriptor is valid whenever this dispatch has invocations. ISAM.V
++   /* The descriptor is valid whenever there are live invocations. ISAM.V
+     * bounds-checks the separate byte offset. Keep the original access flags
+-    * so an empty dispatch cannot run this read in an early preamble.
++    * so an early preamble cannot run this read without invocations.
+     */
+    nir_def *desc = load->src[0].ssa;
+    nir_block *entry = nir_start_block(nir_cf_node_get_function(&instr->block->cf_node));
+@@ -314,6 +314,17 @@
+    return false;
+ }
+ 
++static bool
++ir3_can_hoist_ssbo(const nir_shader *s, const struct ir3_shader_variant *v)
++{
++   if (v->compiler->gen != 8 || !v->compiler->info->props.has_isam_v)
++      return false;
++
++   /* A discard before the entry load would invalidate the descriptor proof. */
++   return v->type == MESA_SHADER_COMPUTE ||
++          (v->type == MESA_SHADER_FRAGMENT && !s->info.fs.uses_discard);
++}
++
+ bool
+ ir3_nir_opt_preamble(nir_shader *nir, struct ir3_shader_variant *v)
+ {
+@@ -340,8 +351,7 @@
+       .preamble_storage_size[nir_preamble_class_general] = max_size,
+       .instr_cost_cb = instr_cost,
+       .avoid_instr_cb = avoid_instr,
+-      .can_hoist_cb = v->type == MESA_SHADER_COMPUTE && v->compiler->gen == 8 &&
+-                      v->compiler->info->props.has_isam_v ? ir3_hoist_bound_ssbo : NULL,
++      .can_hoist_cb = ir3_can_hoist_ssbo(nir, v) ? ir3_hoist_bound_ssbo : NULL,
+       .rewrite_cost_cb = rewrite_cost,
+       .cb_data = v,
+    };

@@ -1,0 +1,209 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9587,6 +9587,23 @@
+    trace_end_draw(&cmd->rp_trace, cs);
+ }
+ 
++static inline void
++tu_select_instance_variant(struct tu_cmd_buffer *cmd, bool uniform)
++{
++   struct tu_pipeline *root = cmd->state.instance_root;
++   if (!root)
++      return;
++
++   struct tu_pipeline *target = uniform ? root->uniform_instance : root;
++   if (cmd->state.program != &target->program) {
++      tu_CmdBindPipeline(tu_cmd_buffer_to_handle(cmd),
++                         VK_PIPELINE_BIND_POINT_GRAPHICS,
++                         tu_pipeline_to_handle(target));
++      /* Internal binds keep the application's pipeline as the fallback. */
++      cmd->state.instance_root = root;
++   }
++}
++
+ template <chip CHIP>
+ VKAPI_ATTR void VKAPI_CALL
+ tu_CmdDraw(VkCommandBuffer commandBuffer,
+@@ -9596,6 +9613,7 @@
+            uint32_t firstInstance)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   tu_select_instance_variant(cmd, false);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
+    if (CHIP == A8XX && tu_a850_draw_as_indirect(cmd)) {
+@@ -9631,6 +9649,7 @@
+                    uint32_t stride)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   tu_select_instance_variant(cmd, false);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
+    if (!drawCount)
+@@ -9742,37 +9761,40 @@
+        !cmd->device->split_indexed_draws && !cmd->state.sw_multiview &&
+        cmd->vk.dynamic_graphics_state.ia.primitive_topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST &&
+        !cmd->vk.dynamic_graphics_state.ia.primitive_restart_enable) {
++      const bool enabled = !TU_DEBUG(NO_UNIFORM_INSTANCE);
+       if (TU_DEBUG(STARTUP)) {
+          static int reported;
+-         if (!p_atomic_read_relaxed(&reported) && !p_atomic_cmpxchg(&reported, 0, 1))
+-            mesa_logi("Turnip uniform instance active, indices=%u instances=%u",
+-                      indexCount, instanceCount);
+-      }
+-      tu_CmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+-                         tu_pipeline_to_handle(root->uniform_instance));
+-      for (uint32_t i = 0; i < instanceCount; i++) {
+-         tu6_emit_vs_params(cmd, NULL, firstInstance + i, vertexOffset, firstInstance);
+-         if (i == 0)
+-            tu6_draw_common<CHIP>(cmd, cs, true, indexCount);
+-         if (cmd->state.dirty & TU_CMD_DIRTY_VS_PARAMS) {
+-            tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3);
+-            tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_PARAMS, cmd->state.vs_params);
+-            cmd->state.dirty &= ~TU_CMD_DIRTY_VS_PARAMS;
++         const int old = p_atomic_read_relaxed(&reported);
++         const int current = enabled ? 1 : 2;
++         if (old != current && p_atomic_cmpxchg(&reported, old, current) == old)
++            mesa_logi("Turnip uniform instance %s, indices=%u instances=%u",
++                      enabled ? "active" : "bypassed", indexCount, instanceCount);
++      }
++      if (enabled) {
++         tu_select_instance_variant(cmd, true);
++         for (uint32_t i = 0; i < instanceCount; i++) {
++            tu6_emit_vs_params(cmd, NULL, firstInstance + i, vertexOffset, firstInstance);
++            if (i == 0)
++               tu6_draw_common<CHIP>(cmd, cs, true, indexCount);
++            if (cmd->state.dirty & TU_CMD_DIRTY_VS_PARAMS) {
++               tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3);
++               tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_PARAMS, cmd->state.vs_params);
++               cmd->state.dirty &= ~TU_CMD_DIRTY_VS_PARAMS;
++            }
++            tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 7);
++            tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
++            tu_cs_emit(cs, 1);
++            tu_cs_emit(cs, indexCount);
++            tu_cs_emit(cs, firstIndex);
++            tu_cs_emit_qw(cs, cmd->state.index_va);
++            tu_cs_emit(cs, cmd->state.max_index_count);
+          }
+-         tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 7);
+-         tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
+-         tu_cs_emit(cs, 1);
+-         tu_cs_emit(cs, indexCount);
+-         tu_cs_emit(cs, firstIndex);
+-         tu_cs_emit_qw(cs, cmd->state.index_va);
+-         tu_cs_emit(cs, cmd->state.max_index_count);
+-      }
+-      trace_end_draw(&cmd->rp_trace, cs);
+-      tu_CmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+-                         tu_pipeline_to_handle(root));
+-      return;
+-   }
+-
++         trace_end_draw(&cmd->rp_trace, cs);
++         return;
++      }
++   }
++
++   tu_select_instance_variant(cmd, false);
+    tu6_emit_vs_params(cmd, NULL, 0, vertexOffset, firstInstance);
+ 
+    tu6_draw_common<CHIP>(cmd, cs, true, indexCount);
+@@ -9818,6 +9840,7 @@
+                           const int32_t *pVertexOffset)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   tu_select_instance_variant(cmd, false);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
+    if (!drawCount)
+@@ -9934,6 +9957,7 @@
+                    uint32_t stride)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   tu_select_instance_variant(cmd, false);
+    VK_FROM_HANDLE(tu_buffer, buf, _buffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
+@@ -9993,6 +10017,7 @@
+                           uint32_t stride)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   tu_select_instance_variant(cmd, false);
+    VK_FROM_HANDLE(tu_buffer, buf, _buffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
+@@ -10158,6 +10183,7 @@
+                         uint32_t stride)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   tu_select_instance_variant(cmd, false);
+    VK_FROM_HANDLE(tu_buffer, buf, _buffer);
+    VK_FROM_HANDLE(tu_buffer, count_buf, countBuffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+@@ -10214,6 +10240,7 @@
+                                uint32_t stride)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   tu_select_instance_variant(cmd, false);
+    VK_FROM_HANDLE(tu_buffer, buf, _buffer);
+    VK_FROM_HANDLE(tu_buffer, count_buf, countBuffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+@@ -10267,6 +10294,7 @@
+                                uint32_t vertexStride)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   tu_select_instance_variant(cmd, false);
+    VK_FROM_HANDLE(tu_buffer, buf, _counterBuffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -5050,7 +5050,7 @@
+    return v && fs && !vs->view_mask && !vs->safe_const_variant &&
+           v->has_no_side_effects && !v->stream_output.num_outputs &&
+           !fs->reads_primid && ir3_find_sysval_regid(v, SYSTEM_VALUE_INSTANCE_ID) != regid(63, 0) &&
+-          v->info.instrs_per_cat[5] >= 4;
++          v->info.instrs_count >= 64 && v->info.instrs_per_cat[5] >= 8;
+ }
+ 
+ static bool
+@@ -5066,7 +5066,8 @@
+           cs->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 &&
+           !vs->safe_const_variant && test->max_waves >= base->max_waves &&
+           !test->stp_count && !test->ldp_count &&
+-          test->instrs_per_cat[5] + 4 <= base->instrs_per_cat[5] &&
++          test->instrs_per_cat[5] + 8 <= base->instrs_per_cat[5] &&
++          test->instrs_count + 64 <= base->instrs_count &&
+           test->instrs_count * 10 < base->instrs_count * 9;
+ }
+ 
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -75,6 +75,7 @@
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
++   TU_DEBUG_NO_UNIFORM_INSTANCE      = BITFIELD64_BIT(39),
+ };
+ 
+ struct tu_env {
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,7 @@
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
++   { "no_uniform_instance", TU_DEBUG_NO_UNIFORM_INSTANCE },
+    { NULL, 0 }
+ };
+ 
+@@ -73,7 +74,7 @@
+    TU_DEBUG_RAST_ORDER | TU_DEBUG_UNALIGNED_STORE |
+    TU_DEBUG_LOG_SKIP_GMEM_OPS | TU_DEBUG_3D_LOAD | TU_DEBUG_FDM |
+    TU_DEBUG_NO_CONCURRENT_RESOLVES | TU_DEBUG_NO_CONCURRENT_UNRESOLVES |
+-   TU_DEBUG_NO_BIN_MERGING;
++   TU_DEBUG_NO_BIN_MERGING | TU_DEBUG_NO_UNIFORM_INSTANCE;
+ 
+ os_file_notifier_t tu_debug_notifier;
+ struct tu_env tu_env;

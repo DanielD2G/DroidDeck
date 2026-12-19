@@ -1,0 +1,68 @@
+--- a/src/freedreno/ir3/ir3_nir_lower_io_offsets.c
++++ b/src/freedreno/ir3/ir3_nir_lower_io_offsets.c
+@@ -420,6 +420,52 @@
+    }
+ }
+ 
++static bool
++prefer_byte_offset(nir_intrinsic_instr *intr, nir_deref_instr *deref)
++{
++   if (intr->intrinsic != nir_intrinsic_load_deref ||
++       intr->def.bit_size != 32 || intr->def.num_components != 1 ||
++       deref->deref_type != nir_deref_type_array ||
++       deref->arr.index.ssa->bit_size != 32 ||
++       nir_deref_instr_array_stride(deref) != 4 ||
++       !(nir_intrinsic_access(intr) & ACCESS_CAN_REORDER) ||
++       (nir_intrinsic_access(intr) & ACCESS_VOLATILE))
++      return false;
++
++   const struct shader_info *info =
++      &intr->instr.block->impl->function->shader->info;
++   if (info->stage != MESA_SHADER_COMPUTE ||
++       info->workgroup_size_variable || info->workgroup_size[1] <= 1)
++      return false;
++
++   nir_cf_node *node = intr->instr.block->cf_node.parent;
++   while (node && node->type != nir_cf_node_loop)
++      node = node->parent;
++   if (!node)
++      return false;
++
++   nir_scalar idx = nir_scalar_resolved(deref->arr.index.ssa, 0);
++   if (nir_scalar_is_alu(idx) && nir_scalar_alu_op(idx) == nir_op_iadd) {
++      nir_scalar a = nir_scalar_chase_alu_src(idx, 0);
++      nir_scalar b = nir_scalar_chase_alu_src(idx, 1);
++      if (!nir_scalar_is_const(a) && !nir_scalar_is_const(b))
++         return false;
++      idx = nir_scalar_is_const(a) ? b : a;
++   }
++
++   if (!nir_scalar_is_alu(idx) || nir_scalar_alu_op(idx) != nir_op_imul)
++      return false;
++
++   nir_scalar scale = nir_scalar_chase_alu_src(idx, 1);
++   if (!nir_scalar_is_const(scale))
++      scale = nir_scalar_chase_alu_src(idx, 0);
++   if (!nir_scalar_is_const(scale))
++      return false;
++
++   uint32_t stride = nir_scalar_as_uint(scale);
++   return stride > 1 && !util_is_power_of_two_nonzero(stride);
++}
++
+ unsigned
+ ir3_nir_max_offset_shift(nir_intrinsic_instr *intr, const void *data)
+ {
+@@ -431,6 +477,12 @@
+    case nir_var_mem_ssbo:
+       /* pre-a6xx ldgb/stgb derive a byte address from this source */
+       if (compiler->gen < 6)
++         return 0;
++
++      /* A mask on each shifted word index hides adjacent record fields
++       * from load/store vectorization. Keep byte offsets until legalization. */
++      if (compiler->gen == 8 && compiler->info->props.has_isam_v &&
++          prefer_byte_offset(intr, deref))
+          return 0;
+ 
+       /* SSBO accesses can be up to dword shifted for 32-bit accesses. Request

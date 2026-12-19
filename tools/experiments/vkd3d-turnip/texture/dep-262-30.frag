@@ -1,0 +1,42 @@
+#version 450
+layout(set=0,binding=0) uniform usampler2D data;
+layout(location=0) out uvec4 color;
+void main() {
+   uint pixel = uint(gl_FragCoord.x) + uint(gl_FragCoord.y)*512u;
+   uvec4 v = uvec4(0);
+   vec2 xy = gl_FragCoord.xy;
+   v += (textureLod(data, (xy+vec2(26.0,93.0))/128.0, 0.0).xyxy ^ 0u);
+   v += (textureLod(data, (xy+vec2(12.0,45.0))/128.0, 0.0).xyxy ^ 313u);
+   v += (textureLod(data, (xy+vec2(39.0,43.0))/128.0, 0.0).xyxy ^ 626u);
+   v += (textureLod(data, (xy+vec2(17.0,1.0))/128.0, 0.0).xyxy ^ 939u);
+   v += (textureLod(data, (xy+vec2(28.0,43.0))/128.0, 0.0).xyxy ^ 1252u);
+   v += (textureLod(data, (xy+vec2(83.0,103.0))/128.0, 0.0).xyxy ^ 1565u);
+   v += (textureLod(data, (xy+vec2(19.0,78.0))/128.0, 0.0).xyxy ^ 1878u);
+   v += (textureLod(data, (xy+vec2(50.0,26.0))/128.0, 0.0).xyxy ^ 2191u);
+   v += (textureLod(data, (xy+vec2(73.0,64.0))/128.0, 0.0).xyxy ^ 2504u);
+   xy += vec2(v.xy&uvec2(127));
+   v += (textureLod(data, (xy+vec2(92.0,52.0))/128.0, 0.0).xyxy ^ 2817u);
+   v += (textureLod(data, (xy+vec2(70.0,6.0))/128.0, 0.0).xyxy ^ 3130u);
+   v += (textureLod(data, (xy+vec2(96.0,50.0))/128.0, 0.0).xyxy ^ 3443u);
+   v += (textureLod(data, (xy+vec2(81.0,38.0))/128.0, 0.0).xyxy ^ 3756u);
+   v += (textureLod(data, (xy+vec2(11.0,46.0))/128.0, 0.0).xyxy ^ 4069u);
+   v += (textureLod(data, (xy+vec2(46.0,121.0))/128.0, 0.0).xyxy ^ 4382u);
+   v += (textureLod(data, (xy+vec2(1.0,100.0))/128.0, 0.0).xyxy ^ 4695u);
+   v += (textureLod(data, (xy+vec2(51.0,105.0))/128.0, 0.0).xyxy ^ 5008u);
+   v += (textureLod(data, (xy+vec2(125.0,0.0))/128.0, 0.0).xyxy ^ 5321u);
+   xy += vec2(v.xy&uvec2(127));
+   v += (textureLod(data, (xy+vec2(0.0,86.0))/128.0, 0.0).xyxy ^ 5634u);
+   v += (textureLod(data, (xy+vec2(1.0,115.0))/128.0, 0.0).xyxy ^ 5947u);
+   v += (textureLod(data, (xy+vec2(84.0,62.0))/128.0, 0.0).xyxy ^ 6260u);
+   v += (textureLod(data, (xy+vec2(38.0,50.0))/128.0, 0.0).xyxy ^ 6573u);
+   v += (textureLod(data, (xy+vec2(124.0,59.0))/128.0, 0.0).xyxy ^ 6886u);
+   v += (textureLod(data, (xy+vec2(38.0,71.0))/128.0, 0.0).xyxy ^ 7199u);
+   v += (textureLod(data, (xy+vec2(70.0,32.0))/128.0, 0.0).xyxy ^ 7512u);
+   v += (textureLod(data, (xy+vec2(13.0,81.0))/128.0, 0.0).xyxy ^ 7825u);
+   v += (textureLod(data, (xy+vec2(48.0,33.0))/128.0, 0.0).xyxy ^ 8138u);
+   xy += vec2(v.xy&uvec2(127));
+   v += (textureLod(data, (xy+vec2(124.0,45.0))/128.0, 0.0).xyxy ^ 8451u);
+   v += (textureLod(data, (xy+vec2(109.0,114.0))/128.0, 0.0).xyxy ^ 8764u);
+   v += (textureLod(data, (xy+vec2(20.0,69.0))/128.0, 0.0).xyxy ^ 9077u);
+   color=v;
+}

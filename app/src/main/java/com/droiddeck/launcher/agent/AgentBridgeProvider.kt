@@ -99,6 +99,13 @@ class AgentBridgeProvider : ContentProvider() {
             AgentAccess.requireCommands(context)
             guest(context, JSONObject(request.toString()).put("kind", "exec"), timeoutMs(request, 30.0, 10_000))
         }
+        "lab-adpf" -> {
+            if (!BuildConfig.LAB_ADPF) error("LAB_DISABLED", "Requires a lab build")
+            else {
+                AgentAccess.requireCommands(context)
+                com.droiddeck.launcher.session.LabThreadHints.command(context, request.getString("action"))
+            }
+        }
         "native" -> {
             AgentAccess.requireCommands(context)
             AgentNative.run(context, request, timeoutMs(request, 30.0, 0))
@@ -113,6 +120,7 @@ class AgentBridgeProvider : ContentProvider() {
             AgentEnv.override(context, request.optString("name")).put("ok", true).put("command", "override")
         }
         "prefs" -> prefs(context, request)
+        "companion" -> AgentCompanion.handle(context, request)
         "glasses" -> glasses(context, request)
         "logs" -> logs(context)
         "access" -> JSONObject().put("ok", true).put("commands", AgentAccess.commandsAllowed(context))
@@ -339,9 +347,14 @@ class AgentBridgeProvider : ContentProvider() {
     }
 
     private fun resume(context: Context): JSONObject {
-        if (!SessionState.running || !SessionState.suspended) {
-            return error("SESSION_NOT_SUSPENDED", "There is no suspended session to resume")
+        if (SessionState.running && !SessionState.suspended) {
+            // A running session behind the library or another app comes back to the front, as Play does.
+            context.startActivity(android.content.Intent(context, com.droiddeck.launcher.SessionActivity::class.java).setAction(SessionService.ACTION_RESUME)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            return JSONObject().put("ok", true).put("command", "resume").put("front", true)
         }
+        if (!SessionState.running) return error("NO_ACTIVE_SESSION", "There is no session to resume")
         SessionService.resume(context)
         return JSONObject().put("ok", true).put("command", "resume")
     }

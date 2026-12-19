@@ -1,0 +1,244 @@
+--- a/src/freedreno/ir3/ir3.h
++++ b/src/freedreno/ir3/ir3.h
+@@ -2321,7 +2321,7 @@
+ 
+ /* scheduling: */
+ bool ir3_sched_add_deps(struct ir3 *ir);
+-int ir3_sched(struct ir3 *ir);
++int ir3_sched(struct ir3 *ir, struct ir3_shader_variant *v);
+ 
+ struct ir3_context;
+ bool ir3_postsched(struct ir3 *ir, struct ir3_shader_variant *v);
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -4791,7 +4791,7 @@
+ static struct ir3_instruction *
+ emit_predicated_branch(struct ir3_context *ctx, nir_if *nif)
+ {
+-   if (!ctx->compiler->has_predication)
++   if (!ctx->compiler->has_predication || ctx->so->loop_schedule)
+       return NULL;
+    if (!nif_can_be_predicated(nif))
+       return NULL;
+@@ -4817,6 +4817,7 @@
+ 
+    pred->srcs[0]->num = REG_P0_X;
+    pred_inv->srcs[0]->num = REG_P0_X;
++   ctx->so->has_schedule_choice = true;
+    return pred;
+ }
+ 
+@@ -6218,7 +6219,7 @@
+    /* At this point, all the dead code should be long gone: */
+    assert(!IR3_PASS(ir, ir3_dce, so));
+ 
+-   ret = ir3_sched(ir);
++   ret = ir3_sched(ir, so);
+    if (ret) {
+       DBG("SCHED failed!");
+       goto out;
+--- a/src/freedreno/ir3/ir3_sched.c
++++ b/src/freedreno/ir3/ir3_sched.c
+@@ -11,6 +11,7 @@
+ 
+ #include "ir3.h"
+ #include "ir3_compiler.h"
++#include "ir3_shader.h"
+ 
+ #if MESA_DEBUG
+ #define SCHED_DEBUG (ir3_shader_debug & IR3_DBG_SCHEDMSGS)
+@@ -90,6 +91,8 @@
+ 
+    int remaining_kills;
+    int remaining_tex;
++   struct ir3_shader_variant *variant;
++   bool pressure_block;
+ 
+    unsigned visit_gen;
+ 
+@@ -978,6 +981,34 @@
+    }
+ }
+ 
++static struct ir3_sched_node *
++choose_loop_instr(struct ir3_sched_ctx *ctx, struct ir3_sched_notes *notes)
++{
++   struct ir3_sched_node *chosen = NULL;
++   int best = 0;
++   foreach_sched_node (n, &ctx->dag->heads) {
++      if (!check_instr(ctx, notes, n->instr))
++         continue;
++
++      int ready = 0, pending = 0, children = 0;
++      util_dynarray_foreach (&n->dag.edges, struct dag_edge, e) {
++         unsigned parents = e->child->parent_count;
++         ready += parents == 1;
++         pending += parents - 1;
++         children++;
++      }
++
++      /* Keep chains that unlock several uses ahead of unrelated producers. */
++      int score = 16 * live_effect(n->instr) - 12 * (ready + children) -
++                  9 * pending - (int)MIN2(64u, n->max_delay);
++      if (!chosen || score < best) {
++         best = score;
++         chosen = n;
++      }
++   }
++   return chosen;
++}
++
+ /* find instruction to schedule: */
+ static struct ir3_instruction *
+ choose_instr(struct ir3_sched_ctx *ctx, struct ir3_sched_notes *notes)
+@@ -989,6 +1020,12 @@
+    chosen = choose_instr_prio(ctx, notes);
+    if (chosen)
+       return chosen->instr;
++
++   if (ctx->pressure_block) {
++      chosen = choose_loop_instr(ctx, notes);
++      if (chosen)
++         return chosen->instr;
++   }
+ 
+    chosen = choose_instr_dec(ctx, notes, true);
+    if (chosen)
+@@ -1273,14 +1310,21 @@
+ 
+    sched_dag_init(ctx);
+ 
++   unsigned count = 0;
+    ctx->remaining_kills = 0;
+    ctx->remaining_tex = 0;
+    foreach_instr_safe (instr, &ctx->unscheduled_list) {
++      count++;
+       if (is_kill_or_demote(instr))
+          ctx->remaining_kills++;
+       if (is_sy_producer(instr))
+          ctx->remaining_tex++;
+    }
++
++   const bool eligible = block->loop_depth && count >= 64 && ctx->remaining_tex >= 2;
++   ctx->pressure_block = eligible && ctx->variant->loop_schedule;
++   if (eligible)
++      ctx->variant->has_schedule_choice = true;
+ 
+    /* First schedule all meta:input and meta:phi instructions, followed by
+     * tex-prefetch.  We want all of the instructions that load values into
+@@ -1351,12 +1395,13 @@
+ }
+ 
+ int
+-ir3_sched(struct ir3 *ir)
++ir3_sched(struct ir3 *ir, struct ir3_shader_variant *v)
+ {
+    struct ir3_sched_ctx *ctx = rzalloc(NULL, struct ir3_sched_ctx);
+ 
+    ctx->ir = ir;
+    ctx->compiler = ir->compiler;
++   ctx->variant = v;
+ 
+    foreach_block (block, &ir->block_list) {
+       foreach_instr (instr, &block->instr_list) {
+--- a/src/freedreno/ir3/ir3_shader.c
++++ b/src/freedreno/ir3/ir3_shader.c
+@@ -641,13 +641,14 @@
+ 
+ static struct ir3_shader_variant *
+ create_variant(struct ir3_shader *shader, const struct ir3_shader_key *key,
+-               bool write_disasm, void *mem_ctx)
++               bool write_disasm, void *mem_ctx, bool loop_schedule)
+ {
+    struct ir3_shader_variant *v = alloc_variant(shader, key, NULL, mem_ctx);
+ 
+    if (!v)
+       goto fail;
+ 
++   v->loop_schedule = loop_schedule;
+    v->disasm_info.write_disasm = write_disasm;
+ 
+    if (needs_binning_variant(v)) {
+@@ -703,12 +704,61 @@
+    return NULL;
+ }
+ 
++static bool
++try_loop_schedule(const struct ir3_shader_variant *v)
++{
++   const struct ir3_info *i = &v->info;
++   /* Only predication and the order inside eligible loop blocks can change. */
++   return v->has_schedule_choice && i->loops && i->instrs_count >= 512 &&
++          i->instrs_per_cat[5] >= 2 &&
++          i->max_waves && i->max_waves < 24 && !i->stp_count && !i->ldp_count;
++}
++
++static bool
++prefer_loop_schedule(const struct ir3_shader_variant *v,
++                     const struct ir3_shader_variant *alt)
++{
++   const struct ir3_info *a = &v->info, *b = &alt->info;
++   return b->max_waves > a->max_waves && b->max_reg < a->max_reg &&
++          b->subgroup_size == a->subgroup_size &&
++          b->double_threadsize == a->double_threadsize &&
++          !b->stp_count && !b->ldp_count && alt->pvtmem_size <= v->pvtmem_size &&
++          b->instrs_per_cat[5] <= a->instrs_per_cat[5] &&
++          b->instrs_per_cat[6] <= a->instrs_per_cat[6] &&
++          b->instrs_count < a->instrs_count && b->nops_count <= a->nops_count &&
++          b->preamble_instrs_count <= a->preamble_instrs_count &&
++          (uint64_t)b->instrs_count + b->sstall + b->systall <
++             (uint64_t)a->instrs_count + a->sstall + a->systall;
++}
++
+ struct ir3_shader_variant *
+ ir3_shader_create_variant(struct ir3_shader *shader,
+                           const struct ir3_shader_key *key,
+                           bool keep_ir)
+ {
+-   return create_variant(shader, key, keep_ir, NULL);
++   struct ir3_shader_variant *v =
++      create_variant(shader, key, keep_ir, NULL, false);
++   if (!v || shader->type != MESA_SHADER_COMPUTE || shader->compiler->gen != 8 ||
++       shader->compiler->disk_cache || ir3_shader_override_path ||
++       !shader->nir || shader->nir->info.internal || !try_loop_schedule(v))
++      return v;
++
++   struct ir3_shader_variant *alt =
++      create_variant(shader, key, keep_ir, NULL, true);
++   if (!alt)
++      return v;
++
++   if (prefer_loop_schedule(v, alt)) {
++      if (v->disasm_info.nir) {
++         ralloc_steal(alt, v->disasm_info.nir);
++         alt->disasm_info.nir = v->disasm_info.nir;
++      }
++      ralloc_free(v);
++      return alt;
++   }
++
++   ralloc_free(alt);
++   return v;
+ }
+ 
+ static inline struct ir3_shader_variant *
+@@ -736,7 +786,7 @@
+ 
+    if (!v) {
+       /* compile new variant if it doesn't exist already: */
+-      v = create_variant(shader, key, write_disasm, shader);
++      v = create_variant(shader, key, write_disasm, shader, false);
+       if (v) {
+          v->next = shader->variants;
+          shader->variants = v;
+--- a/src/freedreno/ir3/ir3_shader.h
++++ b/src/freedreno/ir3/ir3_shader.h
+@@ -652,6 +652,8 @@
+     * which is pointed to by so->binning:
+     */
+    bool binning_pass;
++   bool loop_schedule;
++   bool has_schedule_choice;
+    //	union {
+    struct ir3_shader_variant *binning;
+    struct ir3_shader_variant *nonbinning;

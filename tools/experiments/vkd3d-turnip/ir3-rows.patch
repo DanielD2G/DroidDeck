@@ -1,0 +1,152 @@
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -16,6 +16,134 @@
+ #include "ir3_shader.h"
+ 
+ #include "nir_builtin_builder.h"
++
++static nir_tex_instr *
++uniform_texel_fetch(nir_instr *instr)
++{
++   if (instr->type != nir_instr_type_tex)
++      return NULL;
++   nir_tex_instr *t = nir_instr_as_tex(instr);
++   if (t->op != nir_texop_txf || t->sampler_dim != GLSL_SAMPLER_DIM_BUF ||
++       t->coord_components != 1 || t->texture_non_uniform || t->is_array ||
++       t->is_shadow || t->is_sparse || t->def.num_components != 4 ||
++       t->sampler_non_uniform || t->skip_helpers ||
++       t->def.divergent || t->def.bit_size != 32)
++      return NULL;
++   for (unsigned i = 0; i < t->num_srcs; i++) {
++      if ((t->src[i].src_type != nir_tex_src_coord &&
++           t->src[i].src_type != nir_tex_src_texture_handle &&
++           t->src[i].src_type != nir_tex_src_lod) ||
++          t->src[i].src.ssa->divergent)
++         return NULL;
++   }
++   int c = nir_tex_instr_src_index(t, nir_tex_src_coord);
++   int h = nir_tex_instr_src_index(t, nir_tex_src_texture_handle);
++   return c >= 0 && h >= 0 && t->src[c].src.ssa->bit_size == 32 &&
++          t->src[c].src.ssa->num_components == 1 ? t : NULL;
++}
++
++static bool
++ir3_txf_offset(nir_def *coord, nir_def *base, unsigned index)
++{
++   if (!nir_def_is_alu(coord))
++      return false;
++   nir_alu_instr *a = nir_def_as_alu(coord);
++   return a->op == nir_op_iadd && a->src[0].src.ssa == base &&
++          a->src[1].src.ssa->num_components == 1 && nir_src_is_const(a->src[1].src) &&
++          nir_src_as_uint(a->src[1].src) == index;
++}
++
++static bool
++ir3_batch_rows(nir_tex_instr *t)
++{
++   int c = nir_tex_instr_src_index(t, nir_tex_src_coord);
++   nir_tex_instr *fetch[4][8] = {{t}};
++   unsigned row = 0, col = 1, width = 0;
++   for (nir_instr *next = nir_instr_next(&t->instr); next; next = nir_instr_next(next)) {
++      if (next->type == nir_instr_type_alu || next->type == nir_instr_type_load_const)
++         continue;
++      nir_tex_instr *u = uniform_texel_fetch(next);
++      if (!u || u->dest_type != t->dest_type || u->num_srcs != t->num_srcs ||
++          u->texture_index != t->texture_index || u->sampler_index != t->sampler_index ||
++          u->can_speculate != t->can_speculate)
++         break;
++      for (unsigned k = 0; k < t->num_srcs; k++)
++         if (u->src[k].src_type != t->src[k].src_type ||
++             ((int)k != c && u->src[k].src.ssa != t->src[k].src.ssa))
++            return false;
++
++      if (!ir3_txf_offset(u->src[c].src.ssa, fetch[row][0]->src[c].src.ssa, col)) {
++         if (col < 4 || (row && width != col))
++            return false;
++         width = col;
++         col = 0;
++         row++;
++      }
++      if (col >= 8 || (row && col >= width))
++         return false;
++      fetch[row][col++] = u;
++      if (row == 3 && col == width)
++         break;
++   }
++   if (row != 3 || col != width)
++      return false;
++
++   nir_tex_instr *last = fetch[row][col - 1];
++   for (unsigned i = 0; i < 4; i++) {
++      for (unsigned j = 0; j < width; j++) {
++         nir_foreach_use(use, &fetch[i][j]->def) {
++            nir_instr *user = nir_src_use_instr(use);
++            if (user->block == last->instr.block && user->index <= last->instr.index)
++               return false;
++         }
++      }
++   }
++
++   nir_builder b = nir_builder_at(nir_before_instr(&last->instr));
++   nir_def *lane = nir_load_subgroup_invocation(&b);
++   nir_def *odd = nir_ine_imm(&b, nir_iand_imm(&b, lane, 8), 0);
++   nir_def *high = nir_ine_imm(&b, nir_iand_imm(&b, lane, 16), 0);
++   nir_def *even_base = nir_bcsel(&b, high, fetch[2][0]->src[c].src.ssa,
++                                  fetch[0][0]->src[c].src.ssa);
++   nir_def *odd_base = nir_bcsel(&b, high, fetch[3][0]->src[c].src.ssa,
++                                 fetch[1][0]->src[c].src.ssa);
++   nir_def *base = nir_bcsel(&b, odd, odd_base, even_base);
++   /* Replicate the last valid coordinate for padding lanes in short rows. */
++   nir_def *offset = nir_umin_imm(&b, nir_iand_imm(&b, lane, 7), width - 1);
++   nir_src_rewrite(&last->src[c].src, nir_iadd(&b, base, offset));
++   b.cursor = nir_after_instr(&last->instr);
++   for (unsigned i = 0; i < 4; i++) {
++      for (unsigned j = 0; j < width; j++) {
++         nir_def *value = nir_read_invocation(&b, &last->def, nir_imm_int(&b, 8 * i + j));
++         nir_def_rewrite_uses_after_instr(&fetch[i][j]->def, value, nir_def_instr(value));
++      }
++   }
++   return true;
++}
++
++static bool
++ir3_pack_rows(nir_shader *s)
++{
++   nir_function_impl *impl = nir_shader_get_entrypoint(s);
++   nir_foreach_function_impl(other, s) {
++      if (other != impl)
++         nir_no_progress(other);
++   }
++   unsigned lanes = (unsigned)s->info.workgroup_size[0] * s->info.workgroup_size[1] *
++                    s->info.workgroup_size[2];
++   if (s->info.workgroup_size_variable || lanes != 64 || s->info.internal ||
++       s->info.stage != MESA_SHADER_COMPUTE || !impl->structured)
++      return nir_no_progress(impl);
++   nir_metadata_require(impl, nir_metadata_divergence | nir_metadata_instr_index);
++   /* Every source lane must be active for read_invocation. */
++   nir_block *block = nir_start_block(impl);
++   nir_foreach_instr(instr, block) {
++      nir_tex_instr *t = uniform_texel_fetch(instr);
++      if (t && !nir_def_is_unused(&t->def) && ir3_batch_rows(t))
++         return nir_progress(true, impl, nir_metadata_control_flow);
++   }
++   return nir_progress(false, impl, nir_metadata_control_flow);
++}
+ 
+ /* For use by binning_pass shaders, where const_state is const, but expected
+  * to be already set up when we compiled the corresponding non-binning variant
+@@ -1918,6 +2046,14 @@
+    if (so->shader_options.push_consts_type == IR3_PUSH_CONSTS_SHARED_PREAMBLE)
+       progress |= OPT(s, ir3_nir_lower_push_consts_to_preamble, so);
+ 
++   if (so->compiler->gen == 8 && so->compiler->info->props.has_getfiberid &&
++       so->compiler->info->props.has_movs && so->compiler->info->threadsize_base >= 32 &&
++       s->info.stage == MESA_SHADER_COMPUTE && OPT(s, ir3_pack_rows)) {
++      progress = true;
++      OPT(s, nir_opt_dce);
++      OPT(s, nir_opt_cse);
++   }
++
+    progress |= OPT(s, ir3_nir_lower_preamble, so);
+ 
+    progress |= OPT(s, nir_lower_amul, ir3_glsl_type_size);

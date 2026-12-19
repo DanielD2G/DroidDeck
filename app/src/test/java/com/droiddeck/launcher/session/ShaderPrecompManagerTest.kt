@@ -1,5 +1,6 @@
 package com.droiddeck.launcher.session
 
+import android.os.PowerManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -9,6 +10,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ShaderPrecompManagerTest {
     @get:Rule val temp = TemporaryFolder()
@@ -71,11 +73,25 @@ class ShaderPrecompManagerTest {
     }
 
     @Test fun replayCommandRunsTheShippedReplayerWithAllArchives() {
-        val cmd = ShaderPrecompManager.replayCommand(mapOf("TU_DEBUG" to "sysmem", "A_B" to "1"), listOf("/s/a.foz", "/s/b.foz"), 3)
+        val cmd = ShaderPrecompManager.replayCommand(
+            mapOf("TU_DEBUG" to "sysmem", "A_B" to "1"),
+            listOf("/s/a.foz", "/s/b.foz"),
+            3,
+            cpus = "0,1,2,3,4,5,6",
+        )
         assertEquals(
-            listOf("/usr/bin/env", "A_B=1", "TU_DEBUG=sysmem", "/usr/local/bin/droiddeck-fossilize-replay",
+            listOf("/usr/bin/env", "A_B=1", "TU_DEBUG=sysmem",
+                "/bin/sh", "-c", ShaderPrecompManager.REPLAY_WRAPPER, "_", "0,1,2,3,4,5,6",
+                "/usr/local/bin/droiddeck-fossilize-replay",
                 "--progress", "--num-threads", "3", "--timeout-seconds", "30", "/s/a.foz", "/s/b.foz"),
             cmd,
+        )
+        val unpinned = ShaderPrecompManager.replayCommand(emptyMap(), listOf("/s/a.foz"), 2)
+        assertEquals(
+            listOf("/usr/bin/env", "/bin/sh", "-c", ShaderPrecompManager.REPLAY_WRAPPER, "_", "",
+                "/usr/local/bin/droiddeck-fossilize-replay",
+                "--progress", "--num-threads", "2", "--timeout-seconds", "30", "/s/a.foz"),
+            unpinned,
         )
     }
 
@@ -87,6 +103,20 @@ class ShaderPrecompManagerTest {
         assertTrue(ShaderPrecompManager.replayFailed(-1))
     }
 
+    @Test fun aSecondPartialRunOfTheSameRecordingsAndDriverIsFinal() {
+        val partial = ShaderPrecompManager.PARTIAL_EXIT
+        assertTrue(ShaderPrecompManager.replayDone(0, "", "s"))
+        assertFalse(ShaderPrecompManager.replayDone(partial, "", "s"))
+        assertTrue(ShaderPrecompManager.replayDone(partial, "s", "s"))
+        assertFalse(ShaderPrecompManager.replayDone(partial, "old", "s"))
+        assertFalse(ShaderPrecompManager.replayDone(1, "s", "s"))
+
+        val shader = temp.newFolder("230410")
+        ShaderPrecompManager.writeStamp(shader, "s", ShaderPrecompManager.PARTIAL_FILE)
+        assertEquals("s", ShaderPrecompManager.readStamp(shader, ShaderPrecompManager.PARTIAL_FILE))
+        assertEquals("", ShaderPrecompManager.readStamp(shader))
+    }
+
     @Test fun progressLinesGivePipelinesDoneAndTotal() {
         assertEquals(340448 to 1028873, ShaderPrecompManager.pipelineCount("Fossilize INFO: Pipelines 340448 / 1028873"))
         assertEquals(0 to 0, ShaderPrecompManager.pipelineCount("Pipelines 0 / 0"))
@@ -94,10 +124,13 @@ class ShaderPrecompManagerTest {
         assertNull(ShaderPrecompManager.pipelineCount("Pipelines 99999999999 / 1"))
     }
 
-    @Test fun threadsUseHalfTheCoresUpToFour() {
+    @Test fun threadsUseHalfTheCoresUpToFourManuallyAndQuarterUpToTwoAutomatically() {
         assertEquals(1, ShaderPrecompManager.threads(1))
         assertEquals(4, ShaderPrecompManager.threads(8))
         assertEquals(4, ShaderPrecompManager.threads(12))
+        assertEquals(1, ShaderPrecompManager.threads(4, auto = true))
+        assertEquals(2, ShaderPrecompManager.threads(8, auto = true))
+        assertEquals(2, ShaderPrecompManager.threads(12, auto = true))
     }
 
     @Test fun cacheSizeCountsOnlyRealFiles() {
@@ -141,13 +174,64 @@ class ShaderPrecompManagerTest {
         assertFalse(ShaderPrecompManager.offered(steamClientGame = true, manualMode = false))
     }
 
-    @Test fun preparationWaitsForAnyRunningProgramButNotAnIdleSteamSession() {
-        assertFalse(ShaderPrecompManager.programActive(false, SessionService.MODE_STEAM, false))
-        assertFalse(ShaderPrecompManager.programActive(true, SessionService.MODE_STEAM, false))
-        assertTrue(ShaderPrecompManager.programActive(true, SessionService.MODE_STEAM, true))
-        assertTrue(ShaderPrecompManager.programActive(true, SessionService.MODE_RUN, false))
-        assertTrue(ShaderPrecompManager.programActive(true, SessionService.MODE_DESKTOP, false))
-        assertFalse(ShaderPrecompManager.programActive(false, SessionService.MODE_RUN, false))
+    @Test fun autoPreparationWaitsForAnySessionWhileManualAllowsIdleSteamUi() {
+        assertFalse(ShaderPrecompManager.programActive(false, SessionService.MODE_STEAM, false, auto = true))
+        assertTrue(ShaderPrecompManager.programActive(true, SessionService.MODE_STEAM, false, auto = true))
+        assertTrue(ShaderPrecompManager.programActive(true, SessionService.MODE_STEAM, true, auto = true))
+        assertTrue(ShaderPrecompManager.programActive(true, SessionService.MODE_RUN, false, auto = true))
+        assertTrue(ShaderPrecompManager.programActive(true, SessionService.MODE_DESKTOP, false, auto = true))
+        assertFalse(ShaderPrecompManager.programActive(false, SessionService.MODE_RUN, false, auto = true))
+
+        assertFalse(ShaderPrecompManager.programActive(true, SessionService.MODE_STEAM, false, auto = false))
+        assertTrue(ShaderPrecompManager.programActive(true, SessionService.MODE_STEAM, true, auto = false))
+        assertTrue(ShaderPrecompManager.programActive(true, SessionService.MODE_RUN, false, auto = false))
+        assertTrue(ShaderPrecompManager.programActive(true, SessionService.MODE_DESKTOP, false, auto = false))
+    }
+
+    @Test fun thermalBusyPausesAutoAtLightAndManualAtModerate() {
+        assertTrue(ShaderPrecompManager.thermalBusy(powerSave = true, PowerManager.THERMAL_STATUS_NONE, auto = true))
+        assertTrue(ShaderPrecompManager.thermalBusy(powerSave = true, PowerManager.THERMAL_STATUS_NONE, auto = false))
+        assertFalse(ShaderPrecompManager.thermalBusy(powerSave = false, PowerManager.THERMAL_STATUS_NONE, auto = true))
+        assertTrue(ShaderPrecompManager.thermalBusy(powerSave = false, PowerManager.THERMAL_STATUS_LIGHT, auto = true))
+        assertFalse(ShaderPrecompManager.thermalBusy(powerSave = false, PowerManager.THERMAL_STATUS_LIGHT, auto = false))
+        assertTrue(ShaderPrecompManager.thermalBusy(powerSave = false, PowerManager.THERMAL_STATUS_MODERATE, auto = false))
+    }
+
+    @Test fun backgroundCpusExcludesPrimeCoresWhenNonPrimeClusterHasPerformanceCores() {
+        fun makeSoc(name: String, values: List<Long>, path: String = "cpu_capacity"): File {
+            val root = temp.newFolder(name)
+            values.forEachIndexed { index, value ->
+                val file = File(root, "cpu$index/$path")
+                file.parentFile!!.mkdirs()
+                file.writeText("$value\n")
+            }
+            return root
+        }
+
+        // 3-tier SoC (e.g. Snapdragon 888 / 8 Gen 2): little + big, exclude prime 7.
+        assertEquals("0,1,2,3,4,5,6", ShaderPrecompManager.backgroundCpus(
+            makeSoc("sd888", listOf(280, 280, 280, 280, 855, 855, 855, 1024)),
+        ))
+        // 2-tier perf+prime SoC (e.g. Snapdragon 8 Elite): 6 perf cores, exclude primes 6-7.
+        assertEquals("0,1,2,3,4,5", ShaderPrecompManager.backgroundCpus(
+            makeSoc("sd8elite", listOf(792, 792, 792, 792, 792, 792, 1024, 1024)),
+        ))
+        // 2-tier little+big SoC (e.g. Snapdragon 845): do not restrict to little-only.
+        assertNull(ShaderPrecompManager.backgroundCpus(
+            makeSoc("sd845", listOf(400, 400, 400, 400, 1024, 1024, 1024, 1024)),
+        ))
+        // Uniform SoC: no restriction.
+        assertNull(ShaderPrecompManager.backgroundCpus(
+            makeSoc("uniform", List(8) { 1024L }),
+        ))
+        // Falls back to cpufreq/cpuinfo_max_freq on 3-tier SoCs when cpu_capacity is absent.
+        assertEquals("0,1,2,3,4,5,6", ShaderPrecompManager.backgroundCpus(
+            makeSoc("freq", listOf(1804800, 1804800, 1804800, 1804800, 2419200, 2419200, 2419200, 2995200), "cpufreq/cpuinfo_max_freq"),
+        ))
+        // Frequency-only 2-tier little+big (e.g. SDM845 1.77 / 2.80 GHz) stays unrestricted.
+        assertNull(ShaderPrecompManager.backgroundCpus(
+            makeSoc("freq-sd845", listOf(1766400, 1766400, 1766400, 1766400, 2803200, 2803200, 2803200, 2803200), "cpufreq/cpuinfo_max_freq"),
+        ))
     }
 
     @Test fun runtimeIcdWithABareLibraryNameTracksTheMultiarchLibrary() {
@@ -191,19 +275,62 @@ class ShaderPrecompManagerTest {
         val env = mapOf("MESA_DISK_CACHE_SINGLE_FILE" to "1")
         val a = ShaderPrecompManager.Driver(emptyMap(), "a")
         val done = ShaderPrecompManager.stamp(a, env, shader, listOf(steam, run1))
-        assertEquals(listOf(steam, run1), ShaderPrecompManager.pendingArchives("", done, shader, listOf(steam, run1)))
-        assertTrue(ShaderPrecompManager.pendingArchives(done, done, shader, listOf(steam, run1)).isEmpty())
+        assertEquals(listOf(steam, run1), ShaderPrecompManager.pendingArchives("", done, listOf(steam, run1)))
+        assertTrue(ShaderPrecompManager.pendingArchives(done, done, listOf(steam, run1)).isEmpty())
 
         steam.setLastModified(steam.lastModified() + 60_000L)
         val run2 = File(foz, "steamapprun_pipeline_cache.abc.2.foz").apply { writeBytes(byteArrayOf(2)) }
         run1.writeBytes(byteArrayOf(1, 3))
         val now = listOf(steam, run1, run2)
-        assertEquals(listOf(run1, run2), ShaderPrecompManager.pendingArchives(done, ShaderPrecompManager.stamp(a, env, shader, now), shader, now))
+        assertEquals(listOf(run1, run2), ShaderPrecompManager.pendingArchives(done, ShaderPrecompManager.stamp(a, env, shader, now), now))
 
         val b = ShaderPrecompManager.Driver(emptyMap(), "b")
-        assertEquals(now, ShaderPrecompManager.pendingArchives(done, ShaderPrecompManager.stamp(b, env, shader, now), shader, now))
+        assertEquals(now, ShaderPrecompManager.pendingArchives(done, ShaderPrecompManager.stamp(b, env, shader, now), now))
         val tuned = ShaderPrecompManager.stamp(a, env + ("TU_DEBUG" to "x"), shader, now)
-        assertEquals(now, ShaderPrecompManager.pendingArchives(done, tuned, shader, now))
+        assertEquals(now, ShaderPrecompManager.pendingArchives(done, tuned, now))
+    }
+
+    @Test fun localRecordingsRunFirstAndSurviveAPartialSteamReplay() {
+        val dir = temp.newFolder("2215430")
+        val steam = File(dir, "steam_pipeline_cache.foz").apply { writeText("steam") }
+        val local = File(dir, "steamapp_pipeline_cache.foz").apply { writeText("local") }
+        val run = File(dir, "steamapprun_pipeline_cache.abc.1.foz").apply { writeText("run") }
+        val archives = listOf(steam, local, run)
+        val stamp = ShaderPrecompManager.stamp(ShaderPrecompManager.Driver(emptyMap(), "a"), emptyMap(), dir, archives)
+        val game = ShaderPrecompManager.Game(dir.name, "game", dir, archives, emptyMap(), stamp)
+        val batches = mutableListOf<List<File>>()
+        val rc = ShaderPrecompManager.replayPending(game, AtomicBoolean()) {
+            batches.add(it)
+            if (steam in it) ShaderPrecompManager.PARTIAL_EXIT else 0
+        }
+        assertEquals(ShaderPrecompManager.PARTIAL_EXIT, rc)
+        assertEquals(listOf(listOf(local), listOf(steam, run)), batches)
+        val pending = ShaderPrecompManager.pendingArchives(ShaderPrecompManager.readStamp(dir), stamp, archives)
+        assertEquals(listOf(steam, run), pending)
+        assertEquals(0, ShaderPrecompManager.replayPending(game.copy(pending = pending), AtomicBoolean()) {
+            assertEquals(pending, it)
+            0
+        })
+        assertEquals(stamp, ShaderPrecompManager.readStamp(dir))
+        val legacy = stamp.replace(":isolated", "")
+        assertEquals(listOf(local), ShaderPrecompManager.pendingArchives(legacy, stamp, archives))
+    }
+
+    @Test fun cancellationAndErrorsNeverStampAnUnfinishedBatch() {
+        val dir = temp.newFolder("cancelled")
+        val files = listOf("steam_pipeline_cache.foz", "steamapp_pipeline_cache.foz").map { File(dir, it).apply { writeText("a") } }
+        val stamp = ShaderPrecompManager.stamp(ShaderPrecompManager.Driver(emptyMap(), "a"), emptyMap(), dir, files)
+        val game = ShaderPrecompManager.Game(dir.name, "game", dir, files, emptyMap(), stamp)
+        val flag = AtomicBoolean()
+        assertEquals(2, ShaderPrecompManager.replayPending(game, flag) { 2 })
+        assertEquals("", ShaderPrecompManager.readStamp(dir))
+        assertEquals(ShaderPrecompManager.PARTIAL_EXIT, ShaderPrecompManager.replayPending(game, flag) {
+            assertEquals(listOf(files.last()), it)
+            flag.set(true)
+            0
+        })
+        assertEquals("", ShaderPrecompManager.readStamp(dir))
+        assertEquals(ShaderPrecompManager.PARTIAL_EXIT, ShaderPrecompManager.replayPending(game, flag) { error("cancelled") })
     }
 
     @Test fun gamesWithoutTheirOwnLaunchBorrowTheNewestSingleFileLaunch() {
