@@ -76,7 +76,7 @@ these two components. Each holds the patches in apply order and a `release` file
 tag they are made for. `apply-series.sh <series> <source>` applies a whole series, or only the
 patches named after the source directory. `tools/dxvk/patches/gplasync` is the gplasync series,
 applied on top of the DXVK series for the gplasync packages. The `DXVK and VKD3D-Proton patch series` workflow applies
-both at their release and runs the DXVK checks. `tools/powervr/dxvk.env` records the upstream commit
+both at their release and runs the DXVK and VKD3D-Proton checks. `tools/powervr/dxvk.env` records the upstream commit
 and patches the shipped PowerVR pack DLLs were built from.
 
 The `DXVK and VKD3D-Proton releases` workflow checks both upstreams every day. When a newer release
